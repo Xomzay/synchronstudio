@@ -5,7 +5,7 @@
    Modus B: Realtime (eigene Videos ohne Timings)
    ═══════════════════════════════════════════════════════════════ */
 
-const APP_VERSION = "10.4.2";
+const APP_VERSION = "10.4.3";
 
 // Letzte Fehler & Warnungen für „🐞 Problem melden“ mitschreiben — bleibt nur im Speicher
 // dieses Browsers, verschickt wird nichts automatisch.
@@ -885,6 +885,17 @@ document.body.insertAdjacentHTML("beforeend",
    </div>`);
 
 const PATCH_NOTES = [
+  { v: "10.4.3", items: [
+    "📦 „Als ZIP sichern“ sichert jetzt auch die Lines der Mitspieler. Vorher kam nur in die ZIP, was DU aufgenommen hattest — wer gesichert hat, während der Kumpel es vergessen hat, hatte dessen Lines nicht. Jetzt ist alles drin, was bei dir angekommen ist: die Takes aller Spieler der Runde.",
+    "💾 Die Takes der Mitspieler bleiben dafür zusätzlich in deinem Browser gespeichert (getrennt von deinen eigenen, die werden nie überschrieben). Auch nach dem Neuladen der Seite oder nach der Runde kommen sie noch in die ZIP.",
+    "🏷 Der Dateiname sagt jetzt, was drin ist: „Synchro Sicherung - Part 1 Demon Slayer - Akaza komplett, Tanjiro 12 von 30 - 2026-11-29 18-30.zip“. Ist alles da, steht „alles komplett“ drin. Mit Uhrzeit, damit du die neueste Sicherung sofort findest.",
+    "🧾 Die Meldung nach dem Sichern sagt, wie viele Takes von den Mitspielern sind und welche Rollen in der ganzen Szene noch Lines ohne Take haben."
+  ], itemsEn: [
+    "📦 “Save as ZIP” now also saves the other players’ lines. Before, only what YOU recorded went into the ZIP — if you saved and your friend forgot, his lines were not in it. Now everything that reached you is in it: the takes of all players in the round.",
+    "💾 For that, the other players’ takes are also kept in your browser (separately from your own, which are never overwritten). They still go into the ZIP after reloading the page or after the round.",
+    "🏷 The file name now says what’s inside: “Synchro Sicherung - Part 1 Demon Slayer - Akaza komplett, Tanjiro 12 von 30 - 2026-11-29 18-30.zip”. If everything is there, it says “alles komplett”. With the time, so you find the newest backup right away.",
+    "🧾 The message after saving says how many takes came from the other players and which roles in the whole scene still have lines without a take."
+  ] },
   { v: "10.4.2", items: [
     "📥 „ZIP laden“ lässt keine Lines mehr aus. Vorher blockierte jeder alte Eintrag im Browser die Line aus der Sicherung — ein altes „Überspringen“, ein alter Test-Take, sogar derselbe Take, wenn er noch nicht „fortgesetzt“ war. Dann fehlte die Line in der Kabine, obwohl sie in der ZIP lag, und die Seite meldete „alles war schon da“.",
     "🔀 Jetzt gilt beim Laden: Ein Take aus der Sicherung schlägt ein „Überspringen“. Liegt schon ein anderer Take da, gewinnt der neuere — ersetzt wird erst nach Rückfrage, dein alter Take kommt zu den Outtakes. Ist deiner hier neuer, bleibt er. Ein „Überspringen“ aus der Sicherung ersetzt nie etwas.",
@@ -10158,7 +10169,9 @@ const TAKE_DB = "ss-takes", TAKE_STORE = "takes", TAKE_TTL = 30 * 24 * 3600 * 10
 const TAKE_TTL_PACK = 365 * 24 * 3600 * 1000;
 /** Raum-Gruppe: alles bis zum ersten "|". Genau der Bereich, den das Lesen abdeckt —
  *  "szene" und die alten "szene|rollen"-Saetze gehoeren zusammen. */
-const takeGruppe = raum => String(raum == null ? "" : raum).split("|")[0];
+// Fork-Patch 83: „<raum>~mit" (Takes der Mitspieler) gehoert zur selben Gruppe — Haltbarkeit
+// und Raum-Grenze behandeln beides als EINEN Raum.
+const takeGruppe = raum => String(raum == null ? "" : raum).split("|")[0].replace(/~mit$/, "");
 const takeIstPack = raum => takeGruppe(raum).startsWith("localpack");
 const takeTtlFuer = raum => takeIstPack(raum) ? TAKE_TTL_PACK : TAKE_TTL;
 let takeDbPromise = null, takeDbAktiv = null, takeSpeicherAn = true;
@@ -10323,6 +10336,72 @@ function takeEinstellungenVon(idx) {
     if (typeof takeVersatz !== "undefined" && typeof takeVersatz[idx] === "number" && takeVersatz[idx]) e.shift = takeVersatz[idx];   // 2.2
   } catch {}
   return e;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// Fork-Patch 83: TAKES DER MITSPIELER MITSICHERN.
+// „📦 Als ZIP sichern" packte nur, was DIESER Browser selbst aufgenommen hatte. Die Takes
+// der anderen kamen zwar laengst „vorab" uebers Netz (2.3) — sie lagen aber nur im
+// Arbeitsspeicher und landeten in keiner Sicherung. Am 29.11.2026 hat Jonas gesichert,
+// der Kumpel nicht — und dessen Lines fehlten in der ZIP.
+// Jetzt kommt jeder Take eines Mitspielers zusaetzlich in den Browser-Speicher, in eine
+// EIGENE Gruppe „<raum>~mit". Fortsetzen und Kabine lesen nur „<raum>|…" und sehen sie
+// nie — eigene Takes werden also nie ueberschrieben, und fremde wandern nie als eigene
+// in die Kabine. Gelesen wird die Gruppe nur von zipSichern(). Haltbarkeit und
+// Raum-Grenze zaehlen sie zum selben Raum (takeGruppe).
+// ═══════════════════════════════════════════════════════════════
+function takeMitRaum(raum) { return raum ? raum + "~mit" : ""; }
+const mitAnkunft = new Map();   // Fingerabdruck -> wann angekommen (Ersatz fuer die Aufnahmezeit)
+const mitGemerkt = new Set();   // "raum|idx|Fingerabdruck" — schon geschrieben, nicht doppelt
+/** Satz wie im Browser-Speicher aus dem, was ein Mitspieler mitschickt (role, idx, gate, effect, fxAmount). */
+function mitSatzAus(hw, buf, zeit, raum) {
+  const satz = { raum, idx: Number(hw.idx), wert: buf, zeit, aufgenommen: zeit, mit: true };
+  if (hw.role != null) satz.rolle = hw.role;
+  if (Number.isFinite(Number(hw.gate)) && hw.gate != null) satz.gate = Number(hw.gate);
+  // Effekt nur festschreiben, wenn er vom Standard der Rolle abweicht — sonst folgt die
+  // Zeile nach dem Laden einfach ihrer Rolle, wie bei eigenen Takes.
+  let std; try { std = (roleOf(hw.role) || {}).effect; } catch {}
+  if (typeof hw.effect === "string" && hw.effect && hw.effect !== std) {
+    satz.ov = hw.effect;
+    if (Number.isFinite(Number(hw.fxAmount)) && hw.fxAmount != null) satz.ovAmt = Number(hw.fxAmount);
+  }
+  return satz;
+}
+/** Die Mischung bringt die Takes ALLER Spieler — auch von alten Versionen ohne „vorab".
+ *  Alles, was nicht von hier ist, fuer die ZIP-Sicherung merken. */
+function mitAusMischungMerken(data) {
+  try {
+    let eigeneRollen = []; try { eigeneRollen = myRoles(); } catch {}
+    for (const tr of Array.isArray(data) ? data : []) {
+      if (!tr || eigeneRollen.includes(tr.role)) continue;
+      for (const it of Array.isArray(tr.items) ? tr.items : []) {
+        if (it && it.idx != null && s2VorabBin(it.buf)) mitTakeMerken({ role: tr.role, idx: it.idx, gate: it.gate, effect: it.effect, fxAmount: it.fxAmount }, it.buf);
+      }
+    }
+  } catch (e) { console.warn("[83] Mischung merken:", e); }
+}
+/** Ein Take eines Mitspielers ist angekommen (vorab oder in der Mischung) → merken. */
+function mitTakeMerken(hw, bin, h) {
+  try {
+    if (!hw || hw.idx == null || !s2VorabBin(bin)) return;
+    const idx = Number(hw.idx);
+    if (!Number.isInteger(idx) || idx < 0) return;
+    const raum = takeRaum();
+    if (!raum) return;
+    const ab = s2VorabAb(bin);
+    if (!ab) return;
+    h = h || s2HashVon(bin);
+    if (!mitAnkunft.has(h)) mitAnkunft.set(h, Date.now());
+    // Der eigene Take dieser Zeile kommt in der Mischung zurueck — der ist schon gespeichert
+    const eigen = (myLines || []).some(l => l.idx === idx) ? takes[idx] : null;
+    if (eigen != null && eigen !== "SKIP" && s2VorabBin(eigen) && (eigen === bin || s2HashVon(eigen) === h)) return;
+    const merk = raum + "|" + idx + "|" + h;
+    if (mitGemerkt.has(merk)) return;
+    mitGemerkt.add(merk);
+    const satz = mitSatzAus(hw, ab.slice(0), mitAnkunft.get(h), takeMitRaum(raum));
+    takeTx("readwrite", st => { st.put(satz, takeKey(satz.raum, idx)); })
+      .then(w => { if (w === null) mitGemerkt.delete(merk); }, () => mitGemerkt.delete(merk));
+  } catch (e) { console.warn("[83] Mitspieler-Take merken:", e); }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -11092,45 +11171,86 @@ function zipZaehlen(liste) {
 /** Stand der laufenden Szene als ZIP herunterladen.
  *  Fork-Patch 82: Aufnahmezeit statt Sicherungszeit, Versatz (shift) mit drin, auch ein
  *  „abgelaufener" Raum wird gesichert, die fertige ZIP wird vor dem Speichern noch einmal
- *  gelesen, und die Meldung sagt, welche Rolle noch offene Zeilen hat. */
+ *  gelesen, und die Meldung sagt, welche Rolle noch offene Zeilen hat.
+ *  Fork-Patch 83: Die ZIP enthaelt jetzt ALLE Takes, die dieser Browser kennt — auch die
+ *  der Mitspieler (Browser-Speicher „~mit", „vorab" im Arbeitsspeicher, beim Host die
+ *  Abgaben der Runde). Je Zeile gewinnt der neueste Take; ein Take schlaegt ein
+ *  „Überspringen"; die eigene Kabine geht allem vor. Der Dateiname sagt, welche Rollen
+ *  drin sind und ob sie komplett sind. */
 async function zipSichern() {
   const raum = takeRaum();
   if (!raum) return;
   status("booth-status", tt("📦 Packing backup …", "📦 Packe Sicherung …"));
-  let stand = {};
-  try { stand = await takeSaetzeLesen(raum, true); } catch {}
-  // Was im Arbeitsspeicher liegt, ist der neueste Stand dieser Sitzung
-  for (const l of myLines) {
+  let hier = {}, mit = {};
+  try { hier = await takeSaetzeLesen(raum, true); } catch {}
+  try { mit = await takeSaetzeLesen(takeMitRaum(raum), true); } catch {}
+  const zeitVon = e => Number(e && e.aufgenommen) || Number(e && e.zeit) || 0;
+  const wahl = {};   // idx -> { e, quelle: "ich" | "mit" }
+  const nimm = (idx, e, quelle) => {
+    if (!Number.isInteger(idx) || idx < 0 || !e || e.wert == null) return;
+    const alt = wahl[idx];
+    if (!alt) { wahl[idx] = { e, quelle }; return; }
+    const altSkip = alt.e.wert === "SKIP", neuSkip = e.wert === "SKIP";
+    if (altSkip !== neuSkip) { if (altSkip) wahl[idx] = { e, quelle }; return; }   // ein Take schlaegt „Überspringen"
+    if (zeitVon(e) > zeitVon(alt.e)) wahl[idx] = { e, quelle };
+  };
+  for (const [k, e] of Object.entries(hier)) nimm(Number(k), e, "ich");
+  for (const [k, e] of Object.entries(mit)) nimm(Number(k), e, "mit");
+  const meine = new Set((myLines || []).map(l => l.idx));
+  const eigenDa = idx => meine.has(idx) && takes[idx] != null;
+  // Was gerade „vorab" im Arbeitsspeicher liegt (falls das Schreiben in den Speicher nicht ging)
+  try {
+    for (const [z, h] of s2Vorab.zeile) {
+      const idx = Number(String(z).split("|").pop());
+      const buf = s2Vorab.cache.get(h);
+      if (!Number.isInteger(idx) || !buf || eigenDa(idx)) continue;
+      const hw = Object.assign({}, s2Vorab.hinweis.get(h) || {}, { idx });
+      nimm(idx, mitSatzAus(hw, buf, mitAnkunft.get(h) || Date.now(), raum), "mit");
+    }
+  } catch (e) { console.warn("[83] vorab fuer ZIP:", e); }
+  // Host: die Abgaben dieser Runde (auch von Spielern mit alter Version) — nur fuer Luecken
+  try {
+    for (const tr of finalTracksData || []) for (const it of (tr && tr.items) || []) {
+      const idx = Number(it && it.idx);
+      if (!it || !Number.isInteger(idx) || !s2VorabBin(it.buf) || eigenDa(idx)) continue;
+      if (wahl[idx] && wahl[idx].e.wert !== "SKIP") continue;
+      nimm(idx, mitSatzAus({ role: tr.role, idx, gate: it.gate, effect: it.effect, fxAmount: it.fxAmount }, s2VorabAb(it.buf), 1, raum), "mit");
+    }
+  } catch (e) { console.warn("[83] Abgaben fuer ZIP:", e); }
+  // Was in der eigenen Kabine liegt, ist der neueste Stand dieser Sitzung
+  for (const l of myLines || []) {
     const w = takes[l.idx];
     if (w == null) continue;
-    const alt = stand[l.idx];
+    const alt = hier[l.idx];
     let zeit = takeAufnahmeZeit(w, 0);
-    if (!zeit && alt && (alt.wert === w || takeGleich(alt.wert, w))) zeit = Number(alt.aufgenommen) || Number(alt.zeit) || 0;
-    stand[l.idx] = Object.assign({ idx: l.idx, wert: w, zeit: zeit || Date.now() }, takeEinstellungenVon(l.idx));
+    if (!zeit && alt && (alt.wert === w || takeGleich(alt.wert, w))) zeit = zeitVon(alt);
+    wahl[l.idx] = { e: Object.assign({ idx: l.idx, wert: w, zeit: zeit || Date.now() }, takeEinstellungenVon(l.idx)), quelle: "ich" };
   }
-  const idxs = Object.keys(stand).map(Number).filter(i => Number.isInteger(i) && i >= 0).sort((a, b) => a - b);
+  const idxs = Object.keys(wahl).map(Number).filter(i => Number.isInteger(i) && i >= 0).sort((a, b) => a - b);
   if (!idxs.length) { status("booth-status", tt("Nothing saved for this scene yet.", "Für diese Szene ist noch nichts gespeichert."), true); return; }
   const titel = ordnerSzenenTitel();
   const dateien = [], zeilen = {}, rollen = [];
-  let unlesbar = 0, skips = 0;
+  let unlesbar = 0, skips = 0, vonMit = 0;
   const enc = new TextEncoder();
   for (const i of idxs) {
-    const e = stand[i];
+    const { e, quelle } = wahl[i];
     const { rolle, text } = zipZeilenInfo(i);
     const einst = {};
     for (const k of TAKE_EINST_FELDER) if (e[k] !== undefined) einst[k] = e[k];
-    const zeit = Number(e.aufgenommen) || Number(e.zeit) || 0;
-    if (e.wert === "SKIP") { zeilen[i] = Object.assign({ skip: true, text, rolle, zeit }, einst); skips++; continue; }
+    const zeit = zeitVon(e);
+    const von = quelle === "mit" ? { von: "mitspieler" } : {};
+    if (e.wert === "SKIP") { zeilen[i] = Object.assign({ skip: true, text, rolle, zeit }, einst, von); skips++; continue; }
     let buf = e.wert;
-    if (!(buf instanceof ArrayBuffer)) { try { buf = await toArrayBuffer(buf); } catch { buf = null; } }
+    if (!(buf instanceof ArrayBuffer)) { try { buf = s2VorabAb(buf) || await toArrayBuffer(buf); } catch { buf = null; } }
     if (!buf || !buf.byteLength) { unlesbar++; continue; }
     const mime = takeMimeVon(buf);
     const ext = /wav/.test(mime) ? ".wav" : /mp4/.test(mime) ? ".m4a" : /ogg/.test(mime) ? ".ogg" : ".webm";
     const datei = String(i + 1).padStart(4, "0") + " - Take" + (rolle ? " - " + ordnerName(rolle, 24) : "") + ext;
     const hash = await ordnerHash(buf);
     dateien.push({ name: titel + "/" + datei, daten: new Uint8Array(buf) });
-    zeilen[i] = Object.assign({ datei, text, rolle, zeit, hash, dateiHash: hash, bytes: buf.byteLength }, einst);
+    zeilen[i] = Object.assign({ datei, text, rolle, zeit, hash, dateiHash: hash, bytes: buf.byteLength }, einst, von);
     rollen.push(rolle || "?");
+    if (quelle === "mit") vonMit++;
   }
   const standJson = { app: "synchronstudio", format: 1, version: APP_VERSION, raum, titel, geaendert: new Date().toISOString(), zeilen };
   dateien.push({ name: titel + "/stand.json", daten: enc.encode(JSON.stringify(standJson, null, 1)) });
@@ -11146,15 +11266,46 @@ async function zipSichern() {
                               "⚠ Die Sicherung ist kaputt rausgekommen (" + kaputt + " Dateien) — nichts gespeichert. Nochmal versuchen; klappt es wieder nicht, ist dem Browser vielleicht der Speicher ausgegangen."), true);
     return;
   }
-  const heute = new Date().toISOString().slice(0, 10);
-  await saveBlob(blob, ordnerName("Synchro Sicherung - " + titel + " - " + heute, 120) + ".zip");
-  // Was fehlt noch? Nur die eigenen Zeilen — die anderen gehoeren in die Sicherung der anderen.
-  const offen = myLines.filter(l => zeilen[l.idx] == null).map(l => zipRolleVon(l.idx));
+  // Fork-Patch 83: Welche Rollen sind drin, und wie vollstaendig? → Dateiname und Meldung
+  const proRolle = zipRollenStand(zeilen);
+  const datei = zipSicherungsName(titel, proRolle, new Date());
+  await saveBlob(blob, datei);
+  const offen = [];
+  for (const [r, p] of proRolle) for (let k = p.drin; k < p.gesamt; k++) offen.push(r);
   const n = rollen.length;
-  status("booth-status", tt("📦 Backup with " + n + (n === 1 ? " take" : " takes") + " saved to your downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (skips ? ", plus " + skips + " skipped line(s)" : "") + ".",
-                            "📦 Sicherung mit " + n + (n === 1 ? " Take" : " Takes") + " in deinen Downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (skips ? ", dazu " + skips + " übersprungene Line(s)" : "") + ".")
-    + (offen.length ? tt(" Not recorded yet: " + zipZaehlen(offen) + ".", " Noch ohne Take: " + zipZaehlen(offen) + ".") : tt(" All your lines are in it.", " Alle deine Lines sind drin."))
+  status("booth-status", tt("📦 Backup with " + n + (n === 1 ? " take" : " takes") + " saved to your downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", " + vonMit + " of them from the other players" : "") + (skips ? ", plus " + skips + " skipped line(s)" : "") + ".",
+                            "📦 Sicherung mit " + n + (n === 1 ? " Take" : " Takes") + " in deinen Downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", davon " + vonMit + " von den Mitspielern" : "") + (skips ? ", dazu " + skips + " übersprungene Line(s)" : "") + ".")
+    + (offen.length ? tt(" Not recorded yet: " + zipZaehlen(offen) + ".", " Noch ohne Take: " + zipZaehlen(offen) + ".") : tt(" All lines of the scene are in it.", " Alle Lines der Szene sind drin."))
+    + tt(" File: " + datei, " Datei: " + datei)
     + (unlesbar ? tt(" ⚠ " + unlesbar + " unreadable take(s) left out.", " ⚠ " + unlesbar + " unlesbare(r) Take(s) nicht drin.") : ""));
+  try { console.info("[ZIP sichern]", { datei, takes: n, vonMitspielern: vonMit, skips, offen: zipZaehlen(offen) }); } catch {}
+}
+/** Fork-Patch 83: Je Rolle der Szene: wie viele Zeilen hat sie, wie viele liegen in der
+ *  Sicherung (Take oder „Überspringen")? Reihenfolge wie in der Szene. Zeilen ohne Rolle
+ *  zaehlen nicht. → Map(name -> { gesamt, drin }) */
+function zipRollenStand(zeilen) {
+  const m = new Map();
+  const n = (scene && scene.lines && scene.lines.length) || 0;
+  for (let i = 0; i < n; i++) {
+    const r = zipZeilenInfo(i).rolle;
+    if (!r) continue;
+    if (!m.has(r)) m.set(r, { gesamt: 0, drin: 0 });
+    const p = m.get(r);
+    p.gesamt++;
+    if (zeilen[i] != null) p.drin++;
+  }
+  return m;
+}
+/** Fork-Patch 83: „Synchro Sicherung - Part 1 Demon Slayer - Akaza komplett, Tanjiro 12 von 30 - 2026-11-29 18-30.zip".
+ *  Alles komplett → „alles komplett". Mehr als vier Rollen drin → „+N weitere". */
+function zipSicherungsName(titel, proRolle, jetzt) {
+  const drin = [...proRolle].filter(([, p]) => p.drin > 0);
+  const komplett = proRolle.size > 0 && [...proRolle.values()].every(p => p.drin >= p.gesamt);
+  const teile = drin.map(([r, p]) => ordnerName(r, 24) + (p.drin >= p.gesamt ? " komplett" : " " + p.drin + " von " + p.gesamt));
+  const rollenTeil = komplett ? "alles komplett" : teile.slice(0, 4).join(", ") + (teile.length > 4 ? " +" + (teile.length - 4) + " weitere" : "");
+  const zwei = x => String(x).padStart(2, "0");
+  const wann = jetzt.getFullYear() + "-" + zwei(jetzt.getMonth() + 1) + "-" + zwei(jetzt.getDate()) + " " + zwei(jetzt.getHours()) + "-" + zwei(jetzt.getMinutes());
+  return ordnerName("Synchro Sicherung - " + ordnerName(titel, 60) + (rollenTeil ? " - " + rollenTeil : "") + " - " + wann, 200) + ".zip";
 }
 /** Fork-Patch 82: Datei aus der ZIP holen — auch wenn die ZIP entpackt und mit einem
  *  anderen Programm neu gepackt wurde (andere Gross-/Kleinschreibung, Unicode-Form). */
@@ -11647,7 +11798,7 @@ async function takeRaeumeBegrenzen(vorher) {
     // auch in „🐞 Problem melden" — sonst verschwinden alte Takes spurlos, und
     // bei einem Projekt ueber Monate merkt man es erst, wenn man sie braucht.
     if (weg.length) console.info("Alte Take-Raeume aufgeraeumt (" + weg.length + "):", weg.join(", "));
-    for (const r of weg) await takeRaumLeeren(r);
+    for (const r of weg) { await takeRaumLeeren(r); await takeRaumLeeren(takeMitRaum(r)); }   // 83: Mitspieler-Takes mit
   } catch {}
 }
 setTimeout(alteTakesAufraeumen, 8000);
@@ -17455,6 +17606,7 @@ async function loadMix(data, metaMsg) {
   // PeerJS streicht Boost/Pan oft neben den Audio-Buffern — Maps / eigene Booth-Werte nachziehen
   if (metaMsg) attachMetaToTracks(data, metaMsg);
   applyLocalLineMeta(data);
+  mitAusMischungMerken(data);   // Fork-Patch 83
   if (metaMsg && metaMsg.playerGains) ingestPremPlayerGains(metaMsg.playerGains);
   show("scr-playback");
   exitCinemaMode();
@@ -22420,6 +22572,9 @@ function s2VorabNachricht(msg, conn) {
       const h = s2HashVon(msg.buf);
       if (msg.h && msg.h !== h) console.warn("[2.3] vorab: Fingerabdruck passt nicht — nehme den echten");
       s2Vorab.kann.add(conn);
+      // Fork-Patch 83: Takes der Mitspieler auch in den Browser-Speicher (fuer die ZIP) —
+      // VOR dem Arbeitsspeicher, damit es auch klappt, wenn der voll ist.
+      try { mitTakeMerken(s2VorabHw(msg.hw), msg.buf, h); } catch {}
       if (!s2VorabMerken(h, msg.buf, s2VorabHw(msg.hw))) return;
       s2VorabHat(conn).add(h);
       if (isHost) s2VorabBald();   // an die anderen weiterreichen

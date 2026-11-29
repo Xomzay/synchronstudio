@@ -1563,3 +1563,130 @@ test('patch 82 a backup that was unpacked and zipped again with backslashes stil
   await w.laden(w.zipVon({ 2: { f: 52, rolle: 'Akaza', alterMin: 10 } }, '\\'));
   assert.equal(w.kabine()[2], 52);
 });
+
+// ── Fork-Patch 83: ZIP-Sicherung mit den Takes der Mitspieler ─────────────────
+// Der Fall vom 29.11.2026: Jonas (Tanjiro) und der Kumpel (Akaza) nehmen zusammen auf.
+// Jonas sichert als ZIP, der Kumpel nicht. Vorher fehlten die Akaza-Lines in der ZIP.
+const MIT_SZENE = ZIP_SZENE + `
+    players = [{ id: myId, name: 'Jonas', role: 0 }, { id: 'kumpel', name: 'Kumpel', role: 1 }];
+    myLines = scene.lines.map((l, idx) => Object.assign({}, l, { idx })).filter(l => l.idx < 2);
+    s2VorabVorbereitenPlanen = () => {};
+    window.gespeichert = null;
+    saveBlob = async (b, n) => { window.gespeichert = { b, n }; return 'download'; };
+    window.vomKumpel = (idx, f, extra) => s2VorabNachricht({ t: 'vorab', buf: ab(f), hw: Object.assign({ role: 1, idx }, extra || {}), sid: scene.id }, { open: true, send() {} });
+    window.zipStand = async () => JSON.parse(new TextDecoder().decode((await readZipEntries(await window.gespeichert.b.arrayBuffer())).get('Zip Szene/stand.json')));
+    window.zipDatei = async (name) => { const b = (await readZipEntries(await window.gespeichert.b.arrayBuffer())).get('Zip Szene/' + name); return b ? b[100] : null; };`;
+const warten = ms => new Promise(r => setTimeout(r, ms || 30));
+// Bis die Mitspieler-Takes wirklich im (Ersatz-)Speicher liegen — feste Wartezeiten sind unter Last zu knapp
+const bisMit = async (w, n) => {
+  for (let i = 0; i < 200; i++) {
+    const m = await w.ev(`takeSaetzeLesen(takeMitRaum(takeRaum()), true)`);
+    if (Object.keys(m || {}).length >= n) return m;
+    await warten(15);
+  }
+  throw new Error('friend takes never reached the storage');
+};
+
+test('patch 83 the backup ZIP holds the other players’ takes and names the roles in the file name', async t => {
+  const w = app(t, MIT_SZENE);
+  fakeIdb(w);
+  w.TextDecoder = TextDecoder;
+  w.ev(`takes[0] = ab(10); takes[1] = ab(11);`);
+  w.vomKumpel(2, 52); w.vomKumpel(3, 53); w.vomKumpel(4, 54, { effect: 'echo', fxAmount: 0.7 });
+  await bisMit(w, 3);
+  await w.ev(`zipSichern()`);
+  assert.ok(w.gespeichert, 'a file was saved');
+  assert.match(w.gespeichert.n, /^Synchro Sicherung - Zip Szene - Tanjiro komplett, Akaza 3 von 4 - \d{4}-\d\d-\d\d \d\d-\d\d\.zip$/);
+  const stand = await w.zipStand();
+  assert.deepEqual(Object.keys(stand.zeilen).map(Number), [0, 1, 2, 3, 4]);
+  assert.equal(stand.zeilen[2].von, 'mitspieler');
+  assert.equal(stand.zeilen[0].von, undefined, 'own lines are not marked');
+  assert.equal(stand.zeilen[4].ov, 'echo', 'the friend’s line effect travels with it');
+  assert.equal(stand.zeilen[4].ovAmt, 0.7);
+  assert.equal(await w.zipDatei('0003 - Take - Akaza.wav'), 52);
+  assert.match(w.statusText(), /5 takes/i);
+  assert.match(w.statusText(), /3 (of them from the other players|von den Mitspielern)/);
+  assert.match(w.statusText(), /(Not recorded yet|Noch ohne Take): Akaza 1/);
+});
+
+test('patch 83 the friend’s takes survive the end of the round and a reload, but never enter the own storage or booth', async t => {
+  const dbs = new Map();
+  const w = app(t, MIT_SZENE);
+  fakeIdb(w, dbs);
+  w.TextDecoder = TextDecoder;
+  w.vomKumpel(2, 52); w.vomKumpel(5, 55);
+  await bisMit(w, 2);
+  w.ev(`s2VorabLeeren(); takes = {};`);   // Runde vorbei, Arbeitsspeicher leer
+  assert.deepEqual(JSON.parse(JSON.stringify(await w.geraetStand())), {}, 'nothing of the friend lands in the own storage');
+  assert.deepEqual(JSON.parse(JSON.stringify(w.kabine())), { 0: null, 1: null }, 'and nothing in the booth');
+
+  const w2 = app(t, MIT_SZENE);            // Seite neu geladen, derselbe Browser
+  // Gleicher Speicher, aber jsdom hat je Fenster eigene ArrayBuffer — umziehen, wie es der Browser auch liefert
+  for (const stores of dbs.values()) for (const data of stores.values()) for (const [k, v] of data) {
+    if (v && v.wert && typeof v.wert === 'object' && v.wert.byteLength) data.set(k, Object.assign({}, v, { wert: new w2.Uint8Array(new Uint8Array(v.wert)).buffer }));
+  }
+  fakeIdb(w2, dbs);
+  w2.TextDecoder = TextDecoder;
+  await w2.ev(`zipSichern()`);
+  assert.ok(w2.gespeichert);
+  const stand = await w2.zipStand();
+  assert.deepEqual(Object.keys(stand.zeilen).map(Number), [2, 5]);
+  assert.match(w2.gespeichert.n, / - Akaza 2 von 4 - /);
+  assert.match(w2.statusText(), /(Not recorded yet|Noch ohne Take): Tanjiro 2, Akaza 2/);
+
+  // Der Kumpel spielt die ZIP bei sich ein: seine Lines sind in SEINER Kabine
+  const w3 = app(t, ZIP_SZENE + `
+    players = [{ id: myId, name: 'Kumpel', role: 1 }];
+    myLines = scene.lines.map((l, idx) => Object.assign({}, l, { idx })).filter(l => l.idx >= 2);`);
+  fakeIdb(w3);
+  w3.TextDecoder = TextDecoder;
+  w3.confirm = () => true;
+  await w3.laden(w2.gespeichert.b);
+  assert.deepEqual(JSON.parse(JSON.stringify(w3.kabine())), { 2: 52, 3: null, 4: null, 5: 55 });
+});
+
+test('patch 83 newest take per line wins; own booth beats everything; a take beats a skip', async t => {
+  const w = app(t, MIT_SZENE);
+  fakeIdb(w);
+  w.TextDecoder = TextDecoder;
+  await w.geraet(3, 33, 600);   // alter Akaza-Take von Jonas aus einer frueheren Sitzung
+  await w.geraet(4, 'SKIP', 5); // Jonas hatte Akaza-Zeile 5 übersprungen
+  w.ev(`takes[0] = ab(10);`);
+  w.vomKumpel(0, 90);            // (darf nie die eigene Kabine schlagen)
+  w.vomKumpel(3, 53);            // der Kumpel hat sie heute neu aufgenommen
+  w.vomKumpel(4, 54);
+  await bisMit(w, 3);
+  await w.ev(`zipSichern()`);
+  const stand = await w.zipStand();
+  assert.equal(await w.zipDatei('0001 - Take - Tanjiro.wav'), 10, 'own booth wins');
+  assert.equal(await w.zipDatei('0004 - Take - Akaza.wav'), 53, 'the newer take of the friend wins over an old own one');
+  assert.equal(await w.zipDatei('0005 - Take - Akaza.wav'), 54, 'a take beats a skip');
+  assert.equal(stand.zeilen[3].von, 'mitspieler');
+});
+
+test('patch 83 takes from the final mix (players without “vorab”) are kept too; own tracks are not', async t => {
+  const w = app(t, MIT_SZENE);
+  fakeIdb(w);
+  w.TextDecoder = TextDecoder;
+  w.ev(`takes[0] = ab(10);`);
+  w.ev(`mitAusMischungMerken([{ role: 0, items: [{ idx: 0, buf: ab(10) }, { idx: 1, buf: ab(11) }] }, { role: 1, items: [{ idx: 2, buf: new Uint8Array(ab(62)) }, { idx: 3, buf: ab(63), gate: 0.4 }] }])`);
+  await bisMit(w, 2);
+  await warten(60);   // falls doch noch ein eigener Take nachkaeme
+  const mit = await w.ev(`takeSaetzeLesen(takeMitRaum(takeRaum()), true)`);
+  assert.deepEqual(Object.keys(mit).map(Number), [2, 3], 'only the other role’s takes are kept');
+  assert.equal(mit[3].gate, 0.4);
+});
+
+test('patch 83 the backup says “alles komplett” when every line of the scene is in it, and storage groups stay one room', async t => {
+  const w = app(t, ZIP_SZENE + `
+    window.gespeichert = null;
+    saveBlob = async (b, n) => { window.gespeichert = { b, n }; return 'download'; };`);
+  fakeIdb(w);
+  w.TextDecoder = TextDecoder;
+  w.ev(`for (let i = 0; i < 6; i++) takes[i] = i === 5 ? 'SKIP' : ab(10 + i);`);
+  await w.ev(`zipSichern()`);
+  assert.match(w.gespeichert.n, /^Synchro Sicherung - Zip Szene - alles komplett - /);
+  assert.match(w.statusText(), /(All lines of the scene are in it|Alle Lines der Szene sind drin)/);
+  assert.equal(w.ev(`takeGruppe('localpack:ab12~mit|00002')`), 'localpack:ab12');
+  assert.equal(w.ev(`takeIstPack('localpack:ab12~mit')`), true, 'friend takes of a film chapter keep for a year like the chapter');
+});
