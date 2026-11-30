@@ -5,7 +5,7 @@
    Modus B: Realtime (eigene Videos ohne Timings)
    ═══════════════════════════════════════════════════════════════ */
 
-const APP_VERSION = "10.4.3";
+const APP_VERSION = "10.4.4";
 
 // Letzte Fehler & Warnungen für „🐞 Problem melden“ mitschreiben — bleibt nur im Speicher
 // dieses Browsers, verschickt wird nichts automatisch.
@@ -132,6 +132,12 @@ function monogramFor(text) {
 document.addEventListener("error", ev => {
   const el = ev.target;
   if (!el || el.tagName !== "IMG" || el.dataset.monoDone) return;
+  // Fork-Patch 84: Ein Bild mit id holt der Code spaeter wieder ueber $(id) — das ist das
+  // Rollenbild der Kabine (#booth-avatar). Ersetzt durch ein Kuerzel war es weg, und in der
+  // naechsten Runde brach startBooth() (und „Neu aufnehmen“ in redoLine()) an null ab:
+  // niemand kam mehr in die Kabine. Solche Bilder nur ausblenden; die naechste Szene setzt
+  // src und display ohnehin neu.
+  if (el.id) { try { el.style.display = "none"; } catch {} return; }
   el.dataset.monoDone = "1";
   const span = document.createElement("span");
   span.className = "img-mono";
@@ -885,6 +891,17 @@ document.body.insertAdjacentHTML("beforeend",
    </div>`);
 
 const PATCH_NOTES = [
+  { v: "10.4.4", items: [
+    "↩ Zurück zum Aufnehmen: Wer alle Lines abgegeben hat und im Warteraum steht, kann jetzt wieder in die Kabine. Alle Takes sind noch da, die Abgabe zählt erst wieder, wenn du nochmal „🏁 Alle Lines abgeben“ drückst — die Premiere startet also nicht ohne dich, solange du nochmal drin bist.",
+    "📦 „Als ZIP sichern“ gibt es jetzt auch im Warteraum. Vorher ging das nur in der Kabine — nach dem Abgeben kam man nicht mehr dran.",
+    "🎙 Wer wieder in der Kabine ist, steht bei den anderen als „Nimmt nochmal auf …“ — damit jeder sieht, worauf die Premiere wartet.",
+    "🛠 Behoben: Lud das Rollenbild in der Kabine einmal nicht, kam in der nächsten Runde niemand mehr in die Kabine (auch „Neu aufnehmen“ ging dann nicht)."
+  ], itemsEn: [
+    "↩ Back to recording: if you’ve submitted all your lines and are in the waiting room, you can now go back into the booth. All takes are still there; your submission counts again once you press “🏁 Submit all lines” again — so the premiere won’t start without you while you’re back in.",
+    "📦 “Save as ZIP” is now also in the waiting room. Before, it was only in the booth — after submitting you couldn’t reach it.",
+    "🎙 Whoever is back in the booth shows up as “Back in the booth …” for the others — so everyone sees what the premiere is waiting for.",
+    "🛠 Fixed: if the role picture in the booth failed to load once, nobody could get into the booth in the next round (and “Re-record” didn’t work either)."
+  ] },
   { v: "10.4.3", items: [
     "📦 „Als ZIP sichern“ sichert jetzt auch die Lines der Mitspieler. Vorher kam nur in die ZIP, was DU aufgenommen hattest — wer gesichert hat, während der Kumpel es vergessen hat, hatte dessen Lines nicht. Jetzt ist alles drin, was bei dir angekommen ist: die Takes aller Spieler der Runde.",
     "💾 Die Takes der Mitspieler bleiben dafür zusätzlich in deinem Browser gespeichert (getrennt von deinen eigenen, die werden nie überschrieben). Auch nach dem Neuladen der Seite oder nach der Runde kommen sie noch in die ZIP.",
@@ -6346,7 +6363,8 @@ const HOST_IN = new Set([
   "ttt", "rps", "dice", "draw", "rate", "mg", "emoji", "premReady", "premProg", "cb",
   "duelSubmit", "duelVote", "hostCmd", "packInfo", "teamSubmit", "teamVote",
   "regieZiele", "regieTake", "regieUrteil",   // 2.2: Regie-Modus, der Host reicht weiter
-  "vorab", "vorabHallo", "vorabFehlt"          // 2.3: Takes schon waehrend der Aufnahme
+  "vorab", "vorabHallo", "vorabFehlt",         // 2.3: Takes schon waehrend der Aufnahme
+  "kabineZurueck"                              // Fork-Patch 84: Abgabe zuruecknehmen, zurueck in die Kabine
 ]);
 // Nachrichten, die Gäste vom Host annehmen dürfen
 const GUEST_IN = new Set([
@@ -6691,6 +6709,9 @@ function handleMsgInner(msg, conn) {
         if (!m2) break;
         collectTracks(m2.role, attachTrackMeta(m2.items, m2), m2.outtakes, conn.peer);
       }
+      break;
+    case "kabineZurueck":   // Fork-Patch 84
+      s84AbgabeZuruecknehmen(conn && conn.peer, msg.rollen);
       break;
     case "trackUpdate": {
       { const m2 = s2VorabUpdateLoesen(msg, conn); if (!m2) break; msg = m2; }   // 2.3: Verweise aufloesen
@@ -7200,7 +7221,7 @@ function playerReadiness(p){
   // Duell/Team-Battle: Rollen verteilt der Host beim Start — „Rolle auswählen“ wäre hier falsch
   if((match.mode==='team'||match.mode==='duell')&&document.querySelector('#scr-lobby.active'))return tt('Waiting for the host to start','Wartet auf den Start durch den Host');
   // Fork-Patch 74: In Kabine und Warteraum stand hier weiter „Bereit“ — wichtig ist dort, wer noch spricht.
-  if(p.total>0&&!document.querySelector('#scr-lobby.active'))return p.done>=p.total?tt('✅ Done recording','✅ Fertig eingesprochen'):tt('🎙 Still recording …','🎙 Nimmt noch auf …');
+  if(p.total>0&&!document.querySelector('#scr-lobby.active'))return p.nochmal?tt('🎙 Back in the booth …','🎙 Nimmt nochmal auf …'):p.done>=p.total?tt('✅ Done recording','✅ Fertig eingesprochen'):tt('🎙 Still recording …','🎙 Nimmt noch auf …');   // Fork-Patch 84: nochmal
   if(p.ready)return tt('Ready','Bereit');
   // 2.0: Ohne Szene gibt es nichts auszuwählen — „Rolle auswählen“ war hier irreführend
   if(!scene&&document.querySelector('#scr-lobby.active'))return tt('Waiting for the scene','Wartet auf die Szene');
@@ -11177,10 +11198,12 @@ function zipZaehlen(liste) {
  *  Abgaben der Runde). Je Zeile gewinnt der neueste Take; ein Take schlaegt ein
  *  „Überspringen"; die eigene Kabine geht allem vor. Der Dateiname sagt, welche Rollen
  *  drin sind und ob sie komplett sind. */
-async function zipSichern() {
+async function zipSichern(statusZiel) {
+  // Fork-Patch 84: Meldungen dorthin, wo der Knopf steht (Kabine oder Warteraum)
+  const ziel = (typeof statusZiel === "string" && statusZiel) || "booth-status";
   const raum = takeRaum();
   if (!raum) return;
-  status("booth-status", tt("📦 Packing backup …", "📦 Packe Sicherung …"));
+  status(ziel, tt("📦 Packing backup …", "📦 Packe Sicherung …"));
   let hier = {}, mit = {};
   try { hier = await takeSaetzeLesen(raum, true); } catch {}
   try { mit = await takeSaetzeLesen(takeMitRaum(raum), true); } catch {}
@@ -11227,7 +11250,7 @@ async function zipSichern() {
     wahl[l.idx] = { e: Object.assign({ idx: l.idx, wert: w, zeit: zeit || Date.now() }, takeEinstellungenVon(l.idx)), quelle: "ich" };
   }
   const idxs = Object.keys(wahl).map(Number).filter(i => Number.isInteger(i) && i >= 0).sort((a, b) => a - b);
-  if (!idxs.length) { status("booth-status", tt("Nothing saved for this scene yet.", "Für diese Szene ist noch nichts gespeichert."), true); return; }
+  if (!idxs.length) { status(ziel, tt("Nothing saved for this scene yet.", "Für diese Szene ist noch nichts gespeichert."), true); return; }
   const titel = ordnerSzenenTitel();
   const dateien = [], zeilen = {}, rollen = [];
   let unlesbar = 0, skips = 0, vonMit = 0;
@@ -11262,7 +11285,7 @@ async function zipSichern() {
     for (const d of dateien) { const b = probe.get(d.name); if (!b || b.length !== d.daten.length) kaputt++; }
   } catch { kaputt = dateien.length; }
   if (kaputt) {
-    status("booth-status", tt("⚠ The backup came out broken (" + kaputt + " files) — nothing was saved. Try again; if it keeps failing, the browser may be out of memory.",
+    status(ziel, tt("⚠ The backup came out broken (" + kaputt + " files) — nothing was saved. Try again; if it keeps failing, the browser may be out of memory.",
                               "⚠ Die Sicherung ist kaputt rausgekommen (" + kaputt + " Dateien) — nichts gespeichert. Nochmal versuchen; klappt es wieder nicht, ist dem Browser vielleicht der Speicher ausgegangen."), true);
     return;
   }
@@ -11273,7 +11296,7 @@ async function zipSichern() {
   const offen = [];
   for (const [r, p] of proRolle) for (let k = p.drin; k < p.gesamt; k++) offen.push(r);
   const n = rollen.length;
-  status("booth-status", tt("📦 Backup with " + n + (n === 1 ? " take" : " takes") + " saved to your downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", " + vonMit + " of them from the other players" : "") + (skips ? ", plus " + skips + " skipped line(s)" : "") + ".",
+  status(ziel, tt("📦 Backup with " + n + (n === 1 ? " take" : " takes") + " saved to your downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", " + vonMit + " of them from the other players" : "") + (skips ? ", plus " + skips + " skipped line(s)" : "") + ".",
                             "📦 Sicherung mit " + n + (n === 1 ? " Take" : " Takes") + " in deinen Downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", davon " + vonMit + " von den Mitspielern" : "") + (skips ? ", dazu " + skips + " übersprungene Line(s)" : "") + ".")
     + (offen.length ? tt(" Not recorded yet: " + zipZaehlen(offen) + ".", " Noch ohne Take: " + zipZaehlen(offen) + ".") : tt(" All lines of the scene are in it.", " Alle Lines der Szene sind drin."))
     + tt(" File: " + datei, " Datei: " + datei)
@@ -16553,6 +16576,7 @@ function finishRedo() {
 
 // ── Panel mit den eigenen Lines + "Neu aufnehmen"-Button je Line ──
 function renderRedoPanel(containerId) {
+  try { s84WarteKnoepfe(); } catch {}   // Fork-Patch 84: Mix da → „Zurück zum Aufnehmen“ weg
   const el = $(containerId);
   if (!el) return;
   // Fork-Patch 61: nur die LAUFENDE Premiere sperrt. Pausiert, abgebrochen oder
@@ -17291,6 +17315,7 @@ $("btn-team-start") && ($("btn-team-start").onclick = () => {
 function collectTracks(role, items, ots, fromId) {
   // Fork-Patch 48: doppelt gesichert — hier kommt auch der Host selbst durch.
   if (role != null && Array.isArray(items)) collected.set(role, items);
+  try { s84WiederAbgegeben(fromId); } catch {}   // Fork-Patch 84
   if (ots && ots.length && fromId != null) collectedOuttakes.set(fromId, ots);
   maybeFinishTracks();
 }
@@ -20459,6 +20484,7 @@ function s2Jetzt() {
   s2HeroLaufen(scr === "scr-start");
   try { s2Jetzt22(scr); } catch (e) { console.warn("[2.2]", e); }   // Synchronstudio 2.2
   try { s24Jetzt(scr); } catch (e) { console.warn("[2.4]", e); }    // Synchronstudio 2.4
+  try { s84WarteKnoepfe(); } catch (e) { console.warn("[84]", e); }  // Fork-Patch 84
 }
 function s2HostName() {
   const h = players.find(p => p && p.key && p.key === logicalHostKey) || players.find(p => p && /\(Host\)/.test(p.name || ""));
@@ -22008,6 +22034,7 @@ document.addEventListener("click", e => {
 /** Neue Runde / neuer Raum. mitPult=false beim Betreten der Kabine: Takes, die schon fuer
  *  die Regie unterwegs sind, sollen nicht verschwinden, nur weil sie selbst in die Kabine geht. */
 function s2RundeFrisch(mitPult) {
+  try { if (isHost) for (const sp of players) if (sp && sp.nochmal) sp.nochmal = false; } catch {}   // Fork-Patch 84: neue Runde
   takeVersatz = {}; takeTiming = {}; s2TimingFuer = {}; s2TimingLaeuft.clear();
   regieWarte = null; regieUrteile = {}; regieVersuche = {};
   if (mitPult !== false) { regiePult = []; regieAbspielStopp(); try { s2VorabLeeren(); } catch {} }   // 2.3
@@ -23292,5 +23319,108 @@ async function s24OuttakesOffline(reel, o) {
   if (recStat) { recStat.style.display = "none"; recStat.style.color = ""; }
   if (!outtakesCacheReady() && outtakes.length) { try { scheduleOuttakesPrecache(); } catch {} }
   updateOuttakesBtn();
+  return true;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// Fork-Patch 84 (10.4.4): Warteraum — zurueck in die Kabine, ZIP sichern
+// Wortgetreu: „das man die zip speichern kann auch nachdem man alle lines
+// abgegeben hat und das man wieder zurueck kann, also wenn man 10/10 lines hat
+// und dann passt weiter drueckt, kommt man ja zu so einem Screen mit
+// Minispielen und wartet auf die anderen, aber ich will wieder zurueck zum
+// aufnehmen gehen koennen“.
+// Zurueck heisst: Die Abgabe dieser Runde zaehlt nicht mehr (Host streicht die
+// Rollen aus `collected`), damit die Premiere nicht ohne ihn startet, waehrend
+// er nochmal drin ist. Takes, Einstellungen und Video bleiben, wie sie sind;
+// abgegeben wird danach ueber den normalen Weg („🏁 Alle Lines abgeben“).
+// Nicht in Team-Battle und Duell (eigene Sammelwege), nicht mehr, sobald der
+// Mix steht — dann gibt es „🔁 Neu aufnehmen“ unter der Liste.
+// ═══════════════════════════════════════════════════════════════════
+function s84KabineMoeglich() {
+  if (!scene || !Array.isArray(myLines) || !myLines.length) return false;
+  if (redoMode !== null || !boothAbgegeben) return false;
+  if (match && (match.mode === "team" || match.mode === "duell")) return false;
+  if (finalTracksData || (mixItems && mixItems.length) || premiereLocked) return false;
+  return true;
+}
+function s84WarteKnoepfe() {
+  const karte = document.querySelector("#scr-wait .card");
+  if (!karte) return;
+  let box = $("s84-wait");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "s84-wait";
+    box.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px";
+    const zur = document.createElement("button");
+    zur.id = "s84-zurueck";
+    zur.type = "button";
+    zur.className = "primary";
+    zur.onclick = () => { try { SFX.click(); } catch {} s84ZurueckInKabine(); };
+    const zip = document.createElement("button");
+    zip.id = "s84-zip";
+    zip.type = "button";
+    zip.className = "ghost";
+    zip.onclick = () => { try { SFX.click(); } catch {} Promise.resolve(zipSichern("s84-zip-status")).catch(e => console.warn("[84] ZIP:", e)); };
+    const st = document.createElement("p");
+    st.id = "s84-zip-status";
+    st.className = "sub";
+    st.style.cssText = "flex-basis:100%;margin:0";
+    box.append(zur, zip, st);
+    const anker = $("btn-force-mix") || $("wait-players");
+    if (anker && anker.parentNode === karte) karte.insertBefore(box, anker);
+    else karte.appendChild(box);
+  }
+  const zur = $("s84-zurueck"), zip = $("s84-zip");
+  zur.textContent = tt("↩ Back to recording", "↩ Zurück zum Aufnehmen");
+  zip.textContent = tt("📦 Save as ZIP", "📦 Als ZIP sichern");
+  const kabine = s84KabineMoeglich();
+  let zipOk = false;
+  try { zipOk = !!(scene && scene.lines && takeRaum()); } catch {}
+  zur.hidden = !kabine;
+  zip.hidden = !zipOk;
+  box.hidden = !kabine && !zipOk;
+}
+/** Host: Abgabe eines Spielers zuruecknehmen — nur seine eigenen Rollen, nur vor dem Mix. */
+function s84AbgabeZuruecknehmen(spielerId, rollen) {
+  if (!isHost || finalTracksData || (mixItems && mixItems.length)) return false;
+  const p = players.find(x => x && x.id === spielerId);
+  if (!p) return false;
+  const seine = new Set(rolesOfPlayer(p));
+  let n = 0;
+  for (const r of Array.isArray(rollen) ? rollen : []) if (seine.has(r) && collected.delete(r)) n++;
+  p.nochmal = true;   // Karte zeigt „Nimmt nochmal auf …“ statt „Fertig eingesprochen“
+  try { syncForceMixBtn(); } catch {}
+  try { broadcastState(); renderBoothPlayers(); } catch {}
+  return n > 0;
+}
+/** Host: Wer wieder abgibt, ist nicht mehr „nochmal drin“. */
+function s84WiederAbgegeben(spielerId) {
+  const p = players.find(x => x && x.id === spielerId);
+  if (!p || !p.nochmal) return;
+  p.nochmal = false;
+  try { broadcastState(); renderBoothPlayers(); } catch {}
+}
+function s84ZurueckInKabine() {
+  if (!document.querySelector("#scr-wait.active") || !s84KabineMoeglich()) { s84WarteKnoepfe(); return false; }
+  // 1) Abgabe zuruecknehmen. Auch die gemerkten Abgaben weg — sonst schickt ein
+  //    Wiederverbinden mitten in der Korrektur die alte Abgabe nochmal (nachreichen()).
+  meineAbgaben = meineAbgaben.filter(m => !m || m.t !== "tracks");
+  const rollen = myRoles();
+  if (isHost) s84AbgabeZuruecknehmen(myId, rollen);
+  else sendHost({ t: "kabineZurueck", rollen });
+  boothAbgegeben = false;
+  teilAbgabeGemacht = false;
+  // 2) Kabine wieder auf: erste Zeile ohne Take, sonst die letzte
+  const offen = myLines.findIndex(l => takes[l.idx] == null);
+  curLine = offen >= 0 ? offen : myLines.length - 1;
+  const bv = $("booth-video");
+  if (bv && !bv.getAttribute("src")) { bv.src = sceneVideoSrc(); prepareBoothVideo(); }
+  show("scr-booth");
+  $("onair").classList.add("live");
+  startVizOn("viz");
+  renderLine();
+  sendProgress(true);
+  status("booth-status", tt("↩ Back in the booth — all your takes are still here. When you’re done, press “🏁 Submit all lines” again.",
+                            "↩ Zurück in der Kabine — alle deine Takes sind noch da. Wenn du fertig bist, nochmal „🏁 Alle Lines abgeben“ drücken."));
   return true;
 }

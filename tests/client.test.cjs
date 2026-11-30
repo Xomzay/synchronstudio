@@ -1690,3 +1690,156 @@ test('patch 83 the backup says “alles komplett” when every line of the scene
   assert.equal(w.ev(`takeGruppe('localpack:ab12~mit|00002')`), 'localpack:ab12');
   assert.equal(w.ev(`takeIstPack('localpack:ab12~mit')`), true, 'friend takes of a film chapter keep for a year like the chapter');
 });
+
+// ── Fork-Patch 84: aus dem Warteraum zurück in die Kabine, ZIP im Warteraum ──────
+// Der Fall vom 30.11.2026: 10/10 Lines, „Passt, weiter“ → Warteraum mit Minispielen.
+// Er will zurück zum Aufnehmen und die ZIP auch nach dem Abgeben sichern können.
+const K84 = ZIP_SZENE + `
+  window.leitung = peer => ({ peer, open: true, sent: [], bufferSize: 0, dataChannel: { bufferedAmount: 0 }, send(m) { this.sent.push(m); } });
+  loadMix = () => {};
+  window.K = {
+    alsGast(c) { isHost = false; hostConn = c; },
+    alsHost() { isHost = true; },
+    fertig: () => finishBooth(),
+    abgegeben: () => boothAbgegeben,
+    gemerkt: () => meineAbgaben.filter(m => m.t === 'tracks').length,
+    gesammelt: r => collected.has(r),
+    sammle: (r, its) => collected.set(r, its),
+    nachricht: (m, c) => handleMsg(m, c),
+    zeile: () => curLine,
+    mixDa: () => { finalTracksData = [{ role: 0, items: [] }]; },
+  };`;
+const sichtbar = (w, id) => { const e = w.document.getElementById(id); return !!e && !e.hidden && !e.closest('[hidden]'); };
+const aktiv = (w, id) => w.document.getElementById(id).classList.contains('active');
+
+test('patch 84 guest: back from the waiting room into the booth takes the submission back, and submitting again works', async t => {
+  const w = app(t, K84);
+  const h = w.leitung('host');
+  w.K.alsGast(h);
+  w.ev(`players = [{ id: myId, name: 'Jonas', role: 0 }, { id: 'kumpel', name: 'Kumpel', role: 1 }];
+        myLines = scene.lines.map((l, idx) => Object.assign({}, l, { idx })).filter(l => l.idx < 2);
+        takes[0] = ab(10); takes[1] = ab(11);`);
+  w.K.fertig();
+  await delay(60);
+  assert.ok(aktiv(w, 'scr-wait'), 'after submitting he is in the waiting room');
+  assert.equal(h.sent.filter(m => m.t === 'tracks').length, 1);
+  assert.ok(sichtbar(w, 's84-zurueck'), 'the back button is there');
+  assert.ok(sichtbar(w, 's84-zip'), 'the ZIP button is there');
+  w.document.getElementById('s84-zurueck').click();
+  assert.ok(aktiv(w, 'scr-booth'), 'back in the booth');
+  const zur = h.sent.find(m => m.t === 'kabineZurueck');
+  assert.ok(zur, 'the host is told');
+  assert.deepEqual(Array.from(zur.rollen), [0]);
+  assert.equal(w.K.abgegeben(), false);
+  assert.equal(w.K.gemerkt(), 0, 'a reconnect cannot resend the old submission');
+  assert.equal(w.ev('wert(takes[0])'), 10, 'takes are still there');
+  assert.equal(w.ev('wert(takes[1])'), 11);
+  assert.equal(w.K.zeile(), 1, 'all done → on the last line');
+  // nochmal abgeben ueber den normalen Weg
+  w.K.fertig();
+  await delay(60);
+  assert.ok(aktiv(w, 'scr-wait'));
+  assert.equal(h.sent.filter(m => m.t === 'tracks').length, 2, 'second submission goes out');
+});
+
+test('patch 84 the booth opens on the first line without a take; no back button once the mix is there or in duel/team', async t => {
+  const w = app(t, K84);
+  const h = w.leitung('host');
+  w.K.alsGast(h);
+  w.ev(`players = [{ id: myId, name: 'Jonas', role: 0, extraRoles: [1] }];
+        takes[0] = ab(10); takes[1] = 'SKIP'; takes[3] = ab(13);`);
+  w.K.fertig();
+  await delay(60);
+  w.document.getElementById('s84-zurueck').click();
+  assert.equal(w.K.zeile(), 2, 'first line without a take');
+  w.K.fertig();
+  await delay(60);
+  w.ev(`mixItems = [{ role: 0 }]`);
+  w.ev(`s84WarteKnoepfe()`);
+  assert.equal(sichtbar(w, 's84-zurueck'), false, 'mix arrived → no way back (use “Re-record”)');
+  assert.equal(w.ev(`s84ZurueckInKabine()`), false);
+  assert.ok(aktiv(w, 'scr-wait'));
+  w.ev(`mixItems = []; match.mode = 'duell'; s84WarteKnoepfe()`);
+  assert.equal(sichtbar(w, 's84-zurueck'), false, 'not in a duel');
+});
+
+test('patch 84 host: a guest takes his submission back — only his own roles, only before the mix', t => {
+  const w = app(t, K84);
+  w.K.alsHost();
+  w.ev(`players = [{ id: myId, name: 'Jonas', role: 0 }, { id: 'kumpel', name: 'Kumpel', role: 1 }, { id: 'fremd', name: 'X', role: 2 }]`);
+  const g = w.leitung('kumpel'), f = w.leitung('fremd');
+  w.K.sammle(1, [{ idx: 2 }]);
+  w.K.nachricht({ t: 'kabineZurueck', rollen: [1] }, f);
+  assert.ok(w.K.gesammelt(1), 'somebody else cannot take it back');
+  w.K.nachricht({ t: 'kabineZurueck', rollen: [1] }, g);
+  assert.equal(w.K.gesammelt(1), false, 'his own submission no longer counts');
+  w.K.sammle(1, [{ idx: 2 }]);
+  w.K.mixDa();
+  w.K.nachricht({ t: 'kabineZurueck', rollen: [1] }, g);
+  assert.ok(w.K.gesammelt(1), 'after the mix nothing changes');
+});
+
+test('patch 84 host himself goes back: his roles leave the collection, the premiere waits for him', async t => {
+  const w = app(t, K84);
+  w.K.alsHost();
+  w.ev(`players = [{ id: myId, name: 'Jonas', role: 0 }, { id: 'kumpel', name: 'Kumpel', role: 1 }];
+        myLines = scene.lines.map((l, idx) => Object.assign({}, l, { idx })).filter(l => l.idx < 2);
+        takes[0] = ab(10); takes[1] = ab(11);`);
+  w.K.fertig();
+  await delay(60);
+  assert.ok(w.K.gesammelt(0));
+  w.document.getElementById('s84-zurueck').click();
+  assert.equal(w.K.gesammelt(0), false);
+  assert.ok(aktiv(w, 'scr-booth'));
+});
+
+test('patch 84 “Save as ZIP” in the waiting room reports right there', async t => {
+  const w = app(t, K84);
+  fakeIdb(w);
+  w.TextDecoder = TextDecoder;
+  w.ev(`window.gespeichert = null; saveBlob = async (b, n) => { window.gespeichert = { b, n }; return 'download'; };
+        takes[0] = ab(10); takes[1] = ab(11);`);
+  const h = w.leitung('host');
+  w.K.alsGast(h);
+  w.K.fertig();
+  await delay(60);
+  assert.ok(aktiv(w, 'scr-wait'));
+  w.document.getElementById('s84-zip').click();
+  for (let i = 0; i < 100 && !w.gespeichert; i++) await delay(15);
+  assert.ok(w.gespeichert, 'a ZIP was saved');
+  assert.match(w.document.getElementById('s84-zip-status').textContent, /2 takes|2 Takes/);
+});
+
+test('patch 84 the host’s card says “Re-recording” while a player is back in the booth, and “Done” again after he submits', async t => {
+  const w = app(t, K84);
+  w.K.alsHost();
+  w.ev(`players = [{ id: myId, name: 'Jonas', role: 0, done: 2, total: 2, ready: true, micState: 'ready', videoReady: true }, { id: 'kumpel', name: 'Kumpel', role: 1, done: 4, total: 4, ready: true, micState: 'ready', videoReady: true }]`);
+  const g = w.leitung('kumpel');
+  w.K.sammle(1, [{ idx: 2 }]);
+  w.ev(`show('scr-wait')`);
+  const label = () => w.ev(`playerReadiness(players[1])`);
+  assert.match(label(), /Done recording|Fertig eingesprochen/);
+  w.K.nachricht({ t: 'kabineZurueck', rollen: [1] }, g);
+  assert.equal(w.ev(`players[1].nochmal`), true);
+  assert.match(label(), /Back in the booth|Nimmt nochmal auf/);
+  w.ev(`collectTracks(1, [{ idx: 2 }], [], 'kumpel')`);
+  assert.equal(w.ev(`players[1].nochmal`), false, 'submitted again → done');
+  assert.match(label(), /Done recording|Fertig eingesprochen/);
+  assert.ok(w.K.gesammelt(1));
+});
+
+test('patch 84 a booth role picture that fails to load is hidden, not replaced — the next round can still open the booth', t => {
+  const w = app(t);
+  const img = w.document.getElementById('booth-avatar');
+  img.style.display = '';
+  img.dispatchEvent(new w.Event('error'));
+  const nachher = w.document.getElementById('booth-avatar');
+  assert.ok(nachher, 'the element with the id is still there');
+  assert.equal(nachher.style.display, 'none');
+  // ein Bild ohne id wird weiter zum Kuerzel
+  const ohne = w.document.createElement('img');
+  ohne.alt = 'Tanjiro';
+  w.document.body.appendChild(ohne);
+  ohne.dispatchEvent(new w.Event('error'));
+  assert.ok(w.document.querySelector('.img-mono'), 'images without id still get a monogram');
+});
