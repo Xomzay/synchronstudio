@@ -1756,8 +1756,9 @@ test('patch 84 the booth opens on the first line without a take; no back button 
   await delay(60);
   w.ev(`mixItems = [{ role: 0 }]`);
   w.ev(`s84WarteKnoepfe()`);
-  assert.equal(sichtbar(w, 's84-zurueck'), false, 'mix arrived → no way back (use “Re-record”)');
-  assert.equal(w.ev(`s84ZurueckInKabine()`), false);
+  // seit Patch 85 bleibt der Knopf, fuehrt aber ins Nachbessern statt die Abgabe zurueckzunehmen
+  assert.equal(sichtbar(w, 's84-zurueck'), true, 'mix arrived → button stays and leads into touch-up mode (patch 85)');
+  assert.equal(w.ev(`s84ZurueckInKabine()`), false, 'not the patch-84 way: the submission is not taken back');
   assert.ok(aktiv(w, 'scr-wait'));
   w.ev(`mixItems = []; match.mode = 'duell'; s84WarteKnoepfe()`);
   assert.equal(sichtbar(w, 's84-zurueck'), false, 'not in a duel');
@@ -1842,4 +1843,146 @@ test('patch 84 a booth role picture that fails to load is hidden, not replaced �
   w.document.body.appendChild(ohne);
   ohne.dispatchEvent(new w.Event('error'));
   assert.ok(w.document.querySelector('.img-mono'), 'images without id still get a monogram');
+});
+
+
+// ── Fork-Patch 85: jederzeit nachbessern und sichern, auch nach dem Mix; Original lauter ──
+// Der Fall vom 30.11.2026: „im Premiere-Bildschirm den Zwischenstand als ZIP speichern und
+// zurueck zu den Aufnahmen kommen. Man soll jederzeit alles bearbeiten und speichern koennen.“
+const K85 = K84 + `
+  window.pub = 0;
+  publishMix = () => { window.pub++; };
+  window.K85 = {
+    mixAmGast() { mixItems = [{ role: 0 }]; show('scr-playback'); renderRedoPanel('redo-panel-prem'); },
+    spur: (rolle, idx) => { const t = (finalTracksData || []).find(x => x.role === rolle); const it = t && t.items.find(i => i.idx === idx); return it ? wert(it.buf) : null; },
+  };`;
+
+test('patch 85 guest: from the premiere back into the booth with all lines, “Done” sends only the changed lines and returns', async t => {
+  const w = app(t, K85);
+  const h = w.leitung('host');
+  w.K.alsGast(h);
+  w.ev(`for (let i = 0; i < 6; i++) takes[i] = ab(10 + i);`);
+  w.K.fertig();
+  await delay(60);
+  const abgaben = h.sent.filter(m => m.t === 'tracks').length;
+  w.K85.mixAmGast();
+  assert.ok(aktiv(w, 'scr-playback'));
+  assert.ok(sichtbar(w, 's85-zurueck'), 'back button on the premiere screen');
+  assert.ok(sichtbar(w, 's85-zip'), 'ZIP button on the premiere screen');
+  w.document.getElementById('s85-zurueck').click();
+  assert.ok(aktiv(w, 'scr-booth'), 'in the booth');
+  assert.equal(w.K.zeile(), 0, 'starts on the first line, all lines reachable');
+  assert.ok(w.ev('!!s85Nach'));
+  w.ev(`takes[1] = ab(21); takes[4] = ab(24); renderLine()`);
+  const knopf = w.document.getElementById('fork-btn-abgeben');
+  assert.ok(knopf && knopf.style.display !== 'none', 'done button is shown');
+  assert.match(knopf.textContent, /back to the premiere|zurück zur Premiere/);
+  knopf.click();
+  await delay(30);
+  assert.ok(aktiv(w, 'scr-playback'), 'back on the premiere screen');
+  const ups = h.sent.filter(m => m.t === 'trackUpdate');
+  assert.equal(ups.length, 2, 'exactly the two changed lines');
+  assert.deepEqual(Array.from(ups.map(m => m.lineIdx)), [1, 4]);
+  assert.equal(ups[0].s85Weiter, true, 'first one: host should wait');
+  assert.ok(!ups[1].s85Weiter, 'last one: host remixes');
+  assert.equal(w.ev('wert(' + 'takes[4])'), 24);
+  assert.equal(h.sent.filter(m => m.t === 'tracks').length, abgaben, 'no new submission');
+  assert.equal(w.K.abgegeben(), true, 'still counted as submitted');
+  assert.match(w.document.getElementById('play-status').textContent, /2 line|2 Line/);
+});
+
+test('patch 85 nothing changed → nothing is sent; finishing the booth the normal way also returns', async t => {
+  const w = app(t, K85);
+  const h = w.leitung('host');
+  w.K.alsGast(h);
+  w.ev(`for (let i = 0; i < 6; i++) takes[i] = ab(10 + i);`);
+  w.K.fertig();
+  await delay(60);
+  const abgaben = h.sent.filter(m => m.t === 'tracks').length;
+  w.K85.mixAmGast();
+  w.document.getElementById('s85-zurueck').click();
+  w.K.fertig();   // z. B. über „Passt, weiter“ hinter der letzten Zeile
+  await delay(30);
+  assert.ok(aktiv(w, 'scr-playback'));
+  assert.equal(h.sent.filter(m => m.t === 'trackUpdate').length, 0);
+  assert.equal(h.sent.filter(m => m.t === 'tracks').length, abgaben, 'no new submission');
+  assert.match(w.document.getElementById('play-status').textContent, /Nothing changed|Nichts geändert/);
+});
+
+test('patch 85 host: several changed lines are worked in one after another and remixed ONCE', async t => {
+  const w = app(t, K85);
+  w.K.alsHost();
+  w.ev(`for (let i = 0; i < 6; i++) takes[i] = ab(10 + i);
+        boothAbgegeben = true;
+        finalTracksData = [{ role: 0, items: [{ idx: 0, buf: ab(10) }, { idx: 1, buf: ab(11) }] }, { role: 1, items: [{ idx: 3, buf: ab(13) }] }];
+        show('scr-playback');`);
+  assert.equal(w.ev(`s85InKabine('scr-playback')`), true);
+  w.ev(`takes[0] = ab(30); takes[3] = ab(33); takes[5] = ab(35); s85Fertig()`);
+  await delay(80);
+  assert.equal(w.pub, 1, 'one remix for three lines');
+  assert.equal(w.K85.spur(0, 0), 30);
+  assert.equal(w.K85.spur(0, 1), 11, 'untouched line stays');
+  assert.equal(w.K85.spur(1, 3), 33);
+  assert.equal(w.K85.spur(1, 5), 35, 'line that had no track yet is added');
+});
+
+test('patch 85 host receiving a guest’s batch: waits for the last message, then remixes once', async t => {
+  const w = app(t, K85);
+  w.K.alsHost();
+  w.ev(`players = [{ id: myId, name: 'Jonas', role: 0 }, { id: 'kumpel', name: 'Kumpel', role: 1 }];
+        finalTracksData = [{ role: 1, items: [{ idx: 2, buf: ab(12) }] }];`);
+  const g = w.leitung('kumpel');
+  w.K.nachricht({ t: 'trackUpdate', role: 1, lineIdx: 2, startAt: 6, buf: w.ab(42), trackMeta: {}, s85Weiter: true, name: 'Kumpel' }, g);
+  w.K.nachricht({ t: 'trackUpdate', role: 1, lineIdx: 4, startAt: 12, buf: w.ab(44), trackMeta: {}, name: 'Kumpel' }, g);
+  await delay(80);
+  assert.equal(w.pub, 1);
+  assert.equal(w.K85.spur(1, 2), 42);
+  assert.equal(w.K85.spur(1, 4), 44);
+  // eine einzelne alte Nachbesserung (ohne Patch 85) mischt wie bisher sofort
+  w.K.nachricht({ t: 'trackUpdate', role: 1, lineIdx: 2, startAt: 6, buf: w.ab(52), trackMeta: {}, name: 'Kumpel' }, g);
+  await delay(40);
+  assert.equal(w.pub, 2);
+});
+
+test('patch 85 no way back while the premiere is playing or in a duel; ZIP saves from the premiere screen', async t => {
+  const w = app(t, K85);
+  fakeIdb(w);
+  w.TextDecoder = TextDecoder;
+  const h = w.leitung('host');
+  w.K.alsGast(h);
+  w.ev(`window.gespeichert = null; saveBlob = async (b, n) => { window.gespeichert = { b, n }; return 'download'; };
+        takes[0] = ab(10); takes[1] = ab(11);`);
+  w.K.fertig();
+  await delay(60);
+  w.K85.mixAmGast();
+  w.ev(`premiereSperrtNachbessern = () => true; s85PremKnoepfe()`);
+  assert.equal(sichtbar(w, 's85-zurueck'), false, 'not while it plays');
+  assert.equal(w.ev(`s85InKabine('scr-playback')`), false);
+  assert.ok(aktiv(w, 'scr-playback'));
+  w.ev(`premiereSperrtNachbessern = () => false; match.mode = 'duell'; s85PremKnoepfe()`);
+  assert.equal(sichtbar(w, 's85-zurueck'), false, 'not in a duel');
+  assert.ok(sichtbar(w, 's85-zip'));
+  w.document.getElementById('s85-zip').click();
+  for (let i = 0; i < 100 && !w.gespeichert; i++) await delay(15);
+  assert.ok(w.gespeichert, 'a ZIP was saved');
+  assert.match(w.document.getElementById('s85-zip-status').textContent, /2 takes|2 Takes/);
+});
+
+test('patch 85 original volume slider in the booth: 0 to +12 dB, remembered, only boosts when turned up', t => {
+  const w = app(t, `window.ev = c => eval(c);`);
+  const r = w.document.getElementById('s85-orig-db');
+  assert.ok(r, 'slider is there');
+  assert.equal(r.parentNode, w.document.getElementById('booth-vol').parentNode, 'next to the video volume');
+  const ctx = { destination: { ziel: true }, createGain() { return { gain: { value: 1 }, connect() {} }; },
+                createDynamicsCompressor() { return { threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}, connect() {} }; } };
+  w.ctxTest = ctx;
+  assert.equal(w.ev('s85OrigZiel(ctxTest)'), ctx.destination, 'at 0 dB straight to the speakers');
+  r.value = '6';
+  r.dispatchEvent(new w.Event('input'));
+  assert.equal(w.localStorage.getItem('ss_orig_db'), '6');
+  assert.ok(Math.abs(w.ev('s85OrigFaktor()') - 1.995) < 0.01);
+  const z = w.ev('s85OrigZiel(ctxTest)');
+  assert.notEqual(z, ctx.destination, 'turned up → gain + limiter');
+  assert.ok(Math.abs(z.gain.value - 1.995) < 0.01);
+  assert.match(w.document.getElementById('s85-orig-wert').textContent, /\+6 dB/);
 });

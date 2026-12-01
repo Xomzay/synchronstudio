@@ -1,6 +1,6 @@
 # Synchronstudio — eigener Fork
 
-Stand: 30.11.2026 (Version 10.4.4 „Synchronstudio 2.4“, Fork-Patch 84). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
+Stand: 30.11.2026 (Version 10.4.5 „Synchronstudio 2.4“, Fork-Patch 85). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
 
 ## Was das ist
 
@@ -637,6 +637,30 @@ Patch 1–4 sind dem Entwickler gemeldet, 5–21 noch nicht. Übernimmt er einen
     - **Rennen:** Kommt `kabineZurueck` erst nach `publishMix` an, passiert beim Host nichts; der Gast wird von `loadMix` ohnehin in die Premiere geholt.
     - **Nebenbei gefunden, echter Fehler seit 2.0:** Der globale `error`-Handler für Bilder ersetzt kaputte `<img>` durch ein Kürzel-`span` — auch `#booth-avatar`. Danach war `$("booth-avatar")` `null`, und in der NÄCHSTEN Runde brach `startBooth()` ab (ebenso `redoLine()`): niemand kam mehr in die Kabine. Ausgelöst durch jedes Rollenbild, das einmal nicht lädt. Fix: Bilder mit `id` nur ausblenden (`display:none`), nicht ersetzen. `abbruch21.js` („beide wieder in der Kabine“ + JS-Fehler) und `runde74.js` („Runde 2: beide in der Kabine“) waren genau daran rot — auch mit 10.4.3, im Sparse-Klon ohne `scenes/` lädt das Rollenbild nie.
     - **Prüfen:** sieben Tests „patch 84 …“ (Gast zurück und nochmal abgeben, erste offene Zeile / kein Knopf nach Mix oder im Duell, Host nimmt nur eigene Rollen zurück und nur vor dem Mix, Host selbst zurück, ZIP im Warteraum, Karten-Status, Rollenbild). Gegenprobe mit 10.4.3: alle sieben rot. `npm test` 112/112. Echter Chrome, Host + Gast über lokalen PeerJS (`harness/zurueck84.js`): Gast gibt ab, ZIP aus dem Warteraum, zurück (3/3 Takes da), Host gibt ab → keine Premiere, Host sieht „Nimmt nochmal auf“, Gast nimmt neu auf und gibt ab → beide in der Premiere, null JS-Fehler. `runde74.js 1546 1180` und `abbruch21.js` grün. **Für Downloads mit Umlauten/Gedankenstrich im Namen** muss Chrome im Harness mit `LANG=C.UTF-8` starten, sonst heißt die Datei „download“ (nur Testumgebung).
+85. **Jederzeit nachbessern und sichern, auch nach dem Mix — und Original lauter** (30.11.2026, Version 10.4.5). Wortgetreu: „Ich will auf der Seite das man sich im Premiere Bildschirm den Zwischenstand als zip speichern kann und zurück zu den Aufnahmen kommt. Man soll jederzeit alles bearbeiten und speichern können.“ Dazu zur leisen Original-Stimme in der Kabine: „Ja ich will das man das einstellen kann falls es zu leise sein sollte.“
+    - **Premiere** (Block „Fork-Patch 85“ am Ende von `client.js`, Präfix `s85`): Kasten `#s85-prem` vor `#redo-panel-prem` mit „↩ Zurück zu den Aufnahmen“ (`#s85-zurueck`), „📦 Zwischenstand als ZIP sichern“ (`#s85-zip`) und Meldungen in `#s85-zip-status`. Gezeichnet von `s85PremKnoepfe()`, aufgerufen am Anfang von `renderRedoPanel()` und bei `play`/`pause`/`ended` von `#play-video`.
+    - **Warteraum nach dem Mix:** `#s84-zurueck` bleibt jetzt sichtbar. Vor dem Mix gilt weiter Patch 84 (Abgabe zurücknehmen), danach führt er über `s85InKabine("scr-wait")` ins Nachbessern.
+    - **Nachbessern (`s85InKabine`)** ist nur bei `s85Moeglich()` möglich: Zeilen da, `redoMode === null`, `boothAbgegeben`, Mix da (`finalTracksData` oder `mixItems`), nicht Team/Duell, Premiere läuft nicht (`premiereSperrtNachbessern`).
+      - Beim Betreten merkt sich `s85Nach = { zurueck, stand, sig }` je Zeile den Take (Referenz) und einen Einstellungs-Fingerabdruck (`s85Sig`: Effekt, Gate, Verstärkung, Effektstärke, Pan, Versatz).
+      - Die Kabine läuft normal mit allen Zeilen (kein `redoMode`). `boothAbgegeben` bleibt `true`, niemand muss neu abgeben.
+    - **Fertig (`s85Fertig`)** wird ausgelöst über den umbenannten `#fork-btn-abgeben` („✅ Fertig — zurück zur Premiere“) oder über `finishBooth()`, das bei `s85Nach` sofort `s85Fertig()` ruft (also auch „Passt, weiter“ hinter der letzten Zeile).
+      - Geschickt werden nur geänderte Zeilen, und zwar als `trackUpdate`. Beim Gast gehen alle bis auf die letzte mit `s85Weiter: true` per `sendHost` als ganzer Take raus; die letzte geht über `s2VorabAnHost` mit den Outtakes.
+      - Beim Host laufen die Änderungen über `s85Anwenden` in einer Kette.
+      - SKIP-Änderungen werden wie bei `finishRedo` nicht übertragen.
+    - **Host (`applyTrackUpdate`)** hat einen neuen 10. Parameter `ohnePublish`. Damit wird eingearbeitet, aber noch nicht verteilt; ein Timer verteilt nach 4 s, falls die letzte Nachricht ausbleibt. Der Fall `trackUpdate` ruft jetzt `s85Anwenden(…, !!msg.s85Weiter)`, also strikt der Reihe nach. Ergebnis: einmal neu mischen statt einmal je Zeile. Alte Einzel-Nachbesserungen verhalten sich wie vorher.
+    - Die Resets (neue Runde, andere Szene, Lobby) setzen `s85Nach = null`. Deklariert ist es neben `redoMode`, damit es keine TDZ gibt.
+    - **Original lauter:** Regler `#s85-orig-db` (0 bis +12 dB, Schritt 1) hinter „🔊 Video“ in der Kabinenzeile, Anzeige `#s85-orig-wert`, gespeichert in `localStorage ss_orig_db`.
+      - `s85OrigZiel(ctx)` gibt bei 0 dB direkt die Lautsprecher zurück, sonst Gain → DynamicsCompressor (−1 dB, Ratio 20, 2 ms) → Lautsprecher.
+      - Wirkt auf „Original anhören“ (`btn-line-orig`) und das Original während der Aufnahme (`startRecCue`, der Cue-Regler multipliziert mit `s85OrigFaktor()`). Die Aufnahme selbst bleibt unberührt.
+    - **Prüfen:** sechs Tests „patch 85 …“:
+      - Gast: Premiere → Kabine → zwei geänderte Zeilen → zurück;
+      - nichts geändert → nichts geschickt;
+      - Host: drei Zeilen → einmal gemischt;
+      - Host empfängt Stapel vom Gast;
+      - kein Zurück während der Premiere oder im Duell, ZIP aus der Premiere;
+      - Original-Regler.
+      Der Patch-84-Test „kein Knopf nach dem Mix“ ist angepasst: Der Knopf bleibt, aber `s84ZurueckInKabine()` bleibt `false`. Gegenprobe mit 10.4.4: alle sechs rot. `npm test` 118/118.
+    - **Echter Chrome** (`harness/zurueck85.js`, Host und Gast): beide geben ab → Premiere → ZIP aus der Premiere → Gast zurück (3/3 Takes, erste Zeile, Knopf „Fertig — zurück zur Premiere“, Original-Regler da) → Zeile neu aufgenommen → Gast wieder in der Premiere, Host mischt neu, neue Aufnahme liegt beim Host, null JS-Fehler. Die Meldung „1 Line(s) aktualisiert“ wird danach vom Neuladen der Mischung („Fertig geladen …“) überschrieben; das ist richtig so.
 
 ## Karte von `client.js` (vollständige Durchsicht, 19.10.2026)
 
@@ -707,7 +731,7 @@ Zeilen dürfen mehrere Rollen in `chars` haben: Das sind gemeinsame Zeilen, beid
 
 ```
 npm ci --ignore-scripts --no-audit --no-fund
-npm test                                   # 112 Tests, müssen alle bestehen
+npm test                                   # 118 Tests, müssen alle bestehen
 node tools/sync-scene-index.cjs --check    # Index muss exakt passen, sonst veröffentlicht die Automatik nicht
 node --check client.js
 ```

@@ -5,7 +5,7 @@
    Modus B: Realtime (eigene Videos ohne Timings)
    ═══════════════════════════════════════════════════════════════ */
 
-const APP_VERSION = "10.4.4";
+const APP_VERSION = "10.4.5";
 
 // Letzte Fehler & Warnungen für „🐞 Problem melden“ mitschreiben — bleibt nur im Speicher
 // dieses Browsers, verschickt wird nichts automatisch.
@@ -891,6 +891,15 @@ document.body.insertAdjacentHTML("beforeend",
    </div>`);
 
 const PATCH_NOTES = [
+  { v: "10.4.5", items: [
+    "↩ Zurück zu den Aufnahmen — auch nach dem Mix: Im Premiere-Bildschirm (und im Warteraum) kommst du jederzeit zurück in die Kabine, mit ALLEN deinen Lines. Neu aufnehmen, blättern, Einstellungen ändern — „✅ Fertig“ schickt nur, was sich geändert hat, und die Premiere wird einmal neu gemischt. Niemand muss neu abgeben.",
+    "📦 „Zwischenstand als ZIP sichern“ jetzt auch im Premiere-Bildschirm.",
+    "🗣 Original lauter: Neben „🔊 Video“ in der Kabine gibt es einen Regler für die Original-Stimme (bis +12 dB). Gilt für „Original anhören“ und das Original während der Aufnahme — deine Aufnahme ändert sich dadurch nicht."
+  ], itemsEn: [
+    "↩ Back to your recordings — even after the mix: from the premiere screen (and the waiting room) you can go back into the booth any time, with ALL your lines. Re-record, browse, change settings — “✅ Done” sends only what changed, and the premiere is remixed once. Nobody has to submit again.",
+    "📦 “Save progress as ZIP” is now on the premiere screen too.",
+    "🗣 Louder original: next to “🔊 Video” in the booth there’s a slider for the original voice (up to +12 dB). It applies to “Play original” and the original during recording — your recording isn’t affected."
+  ] },
   { v: "10.4.4", items: [
     "↩ Zurück zum Aufnehmen: Wer alle Lines abgegeben hat und im Warteraum steht, kann jetzt wieder in die Kabine. Alle Takes sind noch da, die Abgabe zählt erst wieder, wenn du nochmal „🏁 Alle Lines abgeben“ drückst — die Premiere startet also nicht ohne dich, solange du nochmal drin bist.",
     "📦 „Als ZIP sichern“ gibt es jetzt auch im Warteraum. Vorher ging das nur in der Kabine — nach dem Abgeben kam man nicht mehr dran.",
@@ -5543,6 +5552,7 @@ function burstConfetti(mega) {
 // (C) geht nur, solange die Premiere noch nicht offiziell gestartet ist.
 // ═════════════════════════════════════════════════════════════
 let redoMode = null, redoReturnScreen = null;
+let s85Nach = null, s85Kette = Promise.resolve(), s85Timer = null;   // Fork-Patch 85: Nachbessern nach dem Mix
 let finalTracksData = null;   // Host: letzter kompletter Mix-Datensatz, für Nach-Korrekturen
 let premiereLocked = false;   // true sobald die Premiere offiziell abgespielt wurde
 let pendingPremGo = false;    // premGo kam, Mix war aber noch nicht fertig
@@ -5634,7 +5644,7 @@ function resetRoomLeftovers() {
   });
   safe(() => invalidatePremCache());
   safe(() => {
-    premiereLocked = false; premPaused = false; finalTracksData = null; redoMode = null;
+    premiereLocked = false; premPaused = false; finalTracksData = null; redoMode = null; s85Nach = null;
     pendingRate = false; rateSent = false; ratingDone = false; allRatings.clear(); myStars = {}; myBuddy = null;
     duelInfo = null; duelStagedScene = null;
     Object.keys(duelSubs).forEach(k => delete duelSubs[k]);
@@ -6717,7 +6727,7 @@ function handleMsgInner(msg, conn) {
       { const m2 = s2VorabUpdateLoesen(msg, conn); if (!m2) break; msg = m2; }   // 2.3: Verweise aufloesen
       const tm = msg.trackMeta || msg;
       if (msg.buf != null) {
-        applyTrackUpdate(msg.role, msg.lineIdx, msg.startAt, msg.buf, tm.effect, tm.gate, tm.boost, tm.fxAmount, tm.pan);
+        s85Anwenden({ role: msg.role, lineIdx: msg.lineIdx, startAt: msg.startAt, buf: msg.buf, meta: tm }, !!msg.s85Weiter);   // Fork-Patch 85: der Reihe nach
       }
       if (msg.outtakes) {
         const p = players.find(x => x.id === conn.peer);
@@ -12855,6 +12865,7 @@ function updateAbgebenKnopf() {
       b.className = "big primary";
       b.onclick = () => {
         if (redoMode !== null) return;
+        if (s85Nach) { if (!recording && !recBusy) { try { SFX.ok(); } catch {} s85Fertig(); } return; }   // Fork-Patch 85
         if (!myLines.length || myLines.some(l => !takes[l.idx])) return;   // nie bei offenen Zeilen
         try { SFX.ok(); } catch {}
         curLine = myLines.length;      // hinter das Ende -> Patch-45-Weg -> finishBooth()
@@ -12864,10 +12875,13 @@ function updateAbgebenKnopf() {
       next.parentElement.insertBefore(b, next.nextSibling);
     }
     const alleFertig = myLines.length > 0 && myLines.every(l => takes[l.idx]);
-    const sichtbar = redoMode === null && alleFertig && document.querySelector("#scr-booth.active");
+    const sichtbar = redoMode === null && (alleFertig || !!s85Nach) && document.querySelector("#scr-booth.active");
     b.style.display = sichtbar ? "" : "none";
-    b.textContent = tt("🏁 Submit all " + myLines.length + " lines",
-                       "🏁 Alle " + myLines.length + " Lines abgeben");
+    b.textContent = s85Nach
+      ? (s85Nach.zurueck === "scr-playback" ? tt("✅ Done — back to the premiere", "✅ Fertig — zurück zur Premiere")
+                                            : tt("✅ Done — send changes", "✅ Fertig — Änderungen schicken"))
+      : tt("🏁 Submit all " + myLines.length + " lines",
+           "🏁 Alle " + myLines.length + " Lines abgeben");
   } catch {}
 }
 
@@ -13281,7 +13295,7 @@ $("btn-line-orig").onclick = async () => {
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.playbackRate.value = practiceSpeed;
-    src.connect(ctx.destination);
+    src.connect(s85OrigZiel(ctx));   // Fork-Patch 85: Original-Lautstaerke einstellbar
     src.onended = () => boothEnde(tok);
     src.start();
     origSrc = src;
@@ -13360,8 +13374,8 @@ async function startRecCue(l) {
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     const g = ctx.createGain();
-    g.gain.value = cueVolNow();
-    src.connect(g); g.connect(ctx.destination);   // nur Lautsprecher/Kopfhörer — nicht ins Mic-Rec
+    g.gain.value = cueVolNow() * s85OrigFaktor();   // Fork-Patch 85
+    src.connect(g); g.connect(s85OrigZiel(ctx, true));   // nur Lautsprecher/Kopfhörer — nicht ins Mic-Rec
     src.start();
     recCueSrc = src;
     recCueGain = g;
@@ -14252,6 +14266,7 @@ function forceMixMitTeilAbgabe() {
 
 let boothAbgegeben = false;   // Fork: schützt vor doppelter Abgabe
 function finishBooth() {
+  if (s85Nach) return s85Fertig();   // Fork-Patch 85: Nachbessern nach dem Mix -> Aenderungen schicken, zurueck
   // „Rest im Original“, Teil-Abgabe und das normale Fertigwerden können sich
   // zeitlich überholen — dann gingen die Spuren doppelt raus.
   if (boothAbgegeben) return;
@@ -15386,7 +15401,7 @@ function backToLobby(keepMatch) {
   if (!keepMatch) { match.round = 1; match.totals = {}; match.buddyGivers = {}; myBuddyUsed = false; }
   players.forEach(p => { p.ready = false; p.done = 0; p.total = 0; p.prem = false; p.premPct = 0; });
   mixItems = []; collected.clear(); collectedOuttakes.clear(); takes = {}; try { takeSpeicherStatusLeeren(); } catch {} takeDauerFx = {}; try { s2RundeFrisch(true); } catch {} takeStrip = {}; takeGate = {}; takeFxAmount = {}; outtakes = []; meineAbgaben = []; outtakesCache = null;
-  finalTracksData = null; premiereLocked = false; redoMode = null; premWatched = false;
+  finalTracksData = null; premiereLocked = false; redoMode = null; s85Nach = null; premWatched = false;
   clearTimeout(outtakesPrecacheTimer); outtakesPrecacheTimer = null;
   resetPremPlayerGains();
   pendingRate = false; rateSent = false; ratingDone = false; allRatings.clear(); myStars = {}; myBuddy = null;
@@ -16384,7 +16399,7 @@ $("btn-outtakes-close") && ($("btn-outtakes-close").onclick = () => {
   if (cv) cv.oninput = () => {
     const v = parseFloat(cv.value);
     if (cvl) cvl.textContent = Math.round(v * 100) + "%";
-    if (recCueGain) try { recCueGain.gain.value = v; } catch {}
+    if (recCueGain) try { recCueGain.gain.value = v * s85OrigFaktor(); } catch {}   // Fork-Patch 85
     try { localStorage.setItem("ss_rec_cue_vol", String(v)); } catch {}
   };
   if (sx) sx.onchange = () => {
@@ -16577,6 +16592,7 @@ function finishRedo() {
 // ── Panel mit den eigenen Lines + "Neu aufnehmen"-Button je Line ──
 function renderRedoPanel(containerId) {
   try { s84WarteKnoepfe(); } catch {}   // Fork-Patch 84: Mix da → „Zurück zum Aufnehmen“ weg
+  try { s85PremKnoepfe(); } catch {}    // Fork-Patch 85: Premiere → zurück zu den Aufnahmen, ZIP
   const el = $(containerId);
   if (!el) return;
   // Fork-Patch 61: nur die LAUFENDE Premiere sperrt. Pausiert, abgebrochen oder
@@ -16711,7 +16727,7 @@ function fxNachAnwenden() {
 }
 
 // ── Host: patcht einen einzelnen Take in den bestehenden Mix und verteilt neu ──
-async function applyTrackUpdate(role, lineIdx, startAt, rawBuf, effect, gate, boost, fxAmount, pan) {
+async function applyTrackUpdate(role, lineIdx, startAt, rawBuf, effect, gate, boost, fxAmount, pan, ohnePublish) {
   if (!finalTracksData) { console.warn("[Nachbessern] verworfen: noch kein Mix da (Zeile " + lineIdx + ")"); return; }   // Fork-Patch 74: nicht mehr lautlos
   try {
     const ctx = getCtx();
@@ -16724,7 +16740,11 @@ async function applyTrackUpdate(role, lineIdx, startAt, rawBuf, effect, gate, bo
       return { role, items };
     });
     if (!finalTracksData.some(t => t.role === role)) finalTracksData.push({ role, items: [entry] });
-    publishMix(finalTracksData);
+    // Fork-Patch 85: Kommen mehrere Zeilen am Stueck, wird erst nach der letzten neu
+    // gemischt und verteilt. Bleibt die letzte aus (Verbindung weg), mischt der Timer.
+    clearTimeout(s85Timer); s85Timer = null;
+    if (ohnePublish) s85Timer = setTimeout(() => { s85Timer = null; if (finalTracksData) publishMix(finalTracksData); }, 4000);
+    else publishMix(finalTracksData);
   } catch (e) { console.error("Track-Update fehlgeschlagen:", e); }
 }
 
@@ -20416,7 +20436,7 @@ function resetForNewRound() {
   invalidatePremCache();
   clearSceneCaches();
   pendingPhaseRestore = null;
-  finalTracksData = null; premiereLocked = false; redoMode = null;
+  finalTracksData = null; premiereLocked = false; redoMode = null; s85Nach = null;
   // Booth-Anzeige und Vorhören nicht im Hintergrund weiterlaufen lassen
   try { cancelAnimationFrame(vizRAF); vizRAF = null; } catch {}
   try { boothStopAlles(); } catch {}   // Fork-Patch 81
@@ -23355,7 +23375,7 @@ function s84WarteKnoepfe() {
     zur.id = "s84-zurueck";
     zur.type = "button";
     zur.className = "primary";
-    zur.onclick = () => { try { SFX.click(); } catch {} s84ZurueckInKabine(); };
+    zur.onclick = () => { try { SFX.click(); } catch {} if (s84KabineMoeglich()) s84ZurueckInKabine(); else s85InKabine("scr-wait"); };   // Fork-Patch 85
     const zip = document.createElement("button");
     zip.id = "s84-zip";
     zip.type = "button";
@@ -23376,9 +23396,10 @@ function s84WarteKnoepfe() {
   const kabine = s84KabineMoeglich();
   let zipOk = false;
   try { zipOk = !!(scene && scene.lines && takeRaum()); } catch {}
-  zur.hidden = !kabine;
+  const nach = !kabine && s85Moeglich();   // Fork-Patch 85: auch nach dem Mix
+  zur.hidden = !kabine && !nach;
   zip.hidden = !zipOk;
-  box.hidden = !kabine && !zipOk;
+  box.hidden = zur.hidden && !zipOk;
 }
 /** Host: Abgabe eines Spielers zuruecknehmen — nur seine eigenen Rollen, nur vor dem Mix. */
 function s84AbgabeZuruecknehmen(spielerId, rollen) {
@@ -23424,3 +23445,166 @@ function s84ZurueckInKabine() {
                             "↩ Zurück in der Kabine — alle deine Takes sind noch da. Wenn du fertig bist, nochmal „🏁 Alle Lines abgeben“ drücken."));
   return true;
 }
+
+// ═══════════════════════════════════════════════════════════════════
+// Fork-Patch 85: Jederzeit nachbessern und sichern — auch nach dem Mix
+// Sein Wunsch vom 30.11.2026: „im Premiere-Bildschirm den Zwischenstand als ZIP
+// speichern und zurueck zu den Aufnahmen kommen. Man soll jederzeit alles
+// bearbeiten und speichern koennen.“
+// Bisher ging nach dem Mix nur „🔁 Neu aufnehmen“ fuer genau EINE Zeile. Jetzt:
+// zurueck in die Kabine mit ALLEN eigenen Zeilen (blaettern, neu aufnehmen,
+// Einstellungen aendern). „✅ Fertig“ schickt nur, was sich wirklich geaendert hat,
+// als Nachbesserungen an den Host; der mischt einmal neu und verteilt (Patch 85 in
+// applyTrackUpdate). Die Abgabe bleibt bestehen — niemand muss neu abgeben.
+// Gesperrt nur waehrend die Premiere LAEUFT (wie Patch 61) und in Team/Duell.
+// Dazu: Original-Stimme in der Kabine lauter stellbar (0 bis +12 dB, mit Begrenzer),
+// gilt fuer „Original anhören“ und das Original waehrend der Aufnahme.
+// ═══════════════════════════════════════════════════════════════════
+function s85Moeglich() {
+  if (!scene || !Array.isArray(myLines) || !myLines.length) return false;
+  if (redoMode !== null || s85Nach || !boothAbgegeben) return false;
+  if (match && (match.mode === "team" || match.mode === "duell")) return false;
+  if (!(finalTracksData || (mixItems && mixItems.length))) return false;
+  if (premiereSperrtNachbessern()) return false;
+  return true;
+}
+/** Fingerabdruck der Zeilen-Einstellungen, damit auch reine Einstellungs-Aenderungen zaehlen. */
+function s85Sig(l) {
+  try {
+    return JSON.stringify([submitEffectFor(l), gateFuer(l), myLineGains[l.idx], fxAmountFuer(l), submitPanFor(l), versatzSek(l.idx)]);
+  } catch { return ""; }
+}
+function s85InKabine(zurueck) {
+  if (!s85Moeglich()) { try { s85PremKnoepfe(); s84WarteKnoepfe(); } catch {} return false; }
+  const stand = new Map(), sig = new Map();
+  for (const l of myLines) { stand.set(l.idx, takes[l.idx]); sig.set(l.idx, s85Sig(l)); }
+  s85Nach = { zurueck: zurueck === "scr-wait" ? "scr-wait" : "scr-playback", stand, sig };
+  try { const pv = $("play-video"); if (pv && !pv.paused) pv.pause(); } catch {}
+  curLine = 0;
+  const bv = $("booth-video");
+  if (bv) { bv.src = sceneVideoSrc(); prepareBoothVideo(); }
+  show("scr-booth");
+  $("onair").classList.add("live");
+  startVizOn("viz");
+  renderLine();
+  status("booth-status", tt("✏ Touch-up: all your lines are open — re-record or change anything. Only what you change gets sent. When you’re done: “✅ Done”.",
+                            "✏ Nachbessern: alle deine Lines sind offen — neu aufnehmen oder Einstellungen ändern. Geschickt wird nur, was du änderst. Wenn du fertig bist: „✅ Fertig“."));
+  return true;
+}
+/** Host: Nachbesserungen streng der Reihe nach einarbeiten (ohne = noch nicht verteilen). */
+function s85Anwenden(u, ohne) {
+  const m = u.meta || {};
+  s85Kette = s85Kette.then(() => applyTrackUpdate(u.role, u.lineIdx, u.startAt, u.buf, m.effect, m.gate, m.boost, m.fxAmount, m.pan, !!ohne)).catch(() => {});
+  return s85Kette;
+}
+function s85Fertig() {
+  const n = s85Nach;
+  if (!n) return false;
+  const upd = [];
+  for (const l of myLines) {
+    const t = takes[l.idx];
+    if (!t || t === "SKIP") continue;
+    if (t === n.stand.get(l.idx) && s85Sig(l) === n.sig.get(l.idx)) continue;
+    const meta = { effect: submitEffectFor(l), gate: gateFuer(l), boost: myLineGains[l.idx], fxAmount: fxAmountFuer(l), pan: submitPanFor(l) };
+    upd.push({ role: roleOfLine(scene.lines[l.idx]) ?? myRole(), lineIdx: l.idx, startAt: l.t + versatzSek(l.idx), buf: t, meta });
+  }
+  const ots = serializeOuttakes(true);
+  s85Nach = null;
+  try { stopSceneRecordings(); } catch {}
+  cancelAnimationFrame(vizRAF);
+  $("onair").classList.remove("live");
+  show(n.zurueck);
+  if (isHost) {
+    upd.forEach((u, i) => s85Anwenden(u, i < upd.length - 1));
+    if (ots.length) ingestOuttakesFromPlayer(myId, myName, ots);
+  } else {
+    upd.forEach((u, i) => {
+      const m = Object.assign({ t: "trackUpdate", role: u.role, lineIdx: u.lineIdx, startAt: u.startAt, buf: u.buf }, u.meta, { trackMeta: u.meta, name: myName });
+      if (i < upd.length - 1) sendHost(Object.assign(m, { s85Weiter: true }));   // ganzer Take, kein Verweis
+      else s2VorabAnHost(Object.assign(m, { outtakes: ots }));                   // letzte: Host mischt neu
+    });
+  }
+  const ziel = n.zurueck === "scr-playback" ? "play-status" : "wait-status";
+  status(ziel, upd.length
+    ? tt("✅ " + upd.length + " line(s) updated — the premiere is being remixed.", "✅ " + upd.length + " Line(s) aktualisiert — die Premiere wird neu gemischt.")
+    : tt("Nothing changed — the premiere stays as it was.", "Nichts geändert — die Premiere bleibt, wie sie war."));
+  try { renderRedoPanel("redo-panel-wait"); renderRedoPanel("redo-panel-prem"); } catch {}
+  try { SFX.done(); } catch {}
+  return true;
+}
+function s85PremKnoepfe() {
+  const anker = $("redo-panel-prem");
+  if (!anker || !anker.parentNode) return;
+  let box = $("s85-prem");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "s85-prem";
+    box.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0 4px";
+    const zur = document.createElement("button");
+    zur.id = "s85-zurueck"; zur.type = "button"; zur.className = "primary";
+    zur.onclick = () => { try { SFX.click(); } catch {} s85InKabine("scr-playback"); };
+    const zip = document.createElement("button");
+    zip.id = "s85-zip"; zip.type = "button"; zip.className = "ghost";
+    zip.onclick = () => { try { SFX.click(); } catch {} Promise.resolve(zipSichern("s85-zip-status")).catch(e => console.warn("[85] ZIP:", e)); };
+    const st = document.createElement("p");
+    st.id = "s85-zip-status"; st.className = "sub"; st.style.cssText = "flex-basis:100%;margin:0";
+    box.append(zur, zip, st);
+    anker.parentNode.insertBefore(box, anker);
+  }
+  const zur = $("s85-zurueck"), zip = $("s85-zip");
+  zur.textContent = tt("↩ Back to my recordings", "↩ Zurück zu den Aufnahmen");
+  zip.textContent = tt("📦 Save progress as ZIP", "📦 Zwischenstand als ZIP sichern");
+  let zipOk = false;
+  try { zipOk = !!(scene && scene.lines && takeRaum() && myLines.length); } catch {}
+  zur.hidden = !s85Moeglich();
+  zip.hidden = !zipOk;
+  box.hidden = zur.hidden && zip.hidden;
+}
+try {
+  const pv = $("play-video");
+  if (pv) ["play", "pause", "ended"].forEach(e => pv.addEventListener(e, () => { try { s85PremKnoepfe(); } catch {} }));
+} catch {}
+
+// ── Original lauter (Kabine) ──
+let s85OrigDb = 0;
+try { const g = parseFloat(localStorage.getItem("ss_orig_db")); if (g >= 0 && g <= 12) s85OrigDb = g; } catch {}
+function s85OrigFaktor() { return Math.pow(10, (s85OrigDb > 0 ? s85OrigDb : 0) / 20); }
+/** Ziel fuer Original-Wiedergabe: ohne Anhebung direkt, sonst Verstaerkung + Begrenzer. */
+function s85OrigZiel(ctx, nurBegrenzer) {
+  if (!(s85OrigDb > 0) || !ctx.createDynamicsCompressor) return ctx.destination;
+  const lim = ctx.createDynamicsCompressor();
+  try { lim.threshold.value = -1; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12; } catch {}
+  lim.connect(ctx.destination);
+  if (nurBegrenzer) return lim;
+  const g = ctx.createGain();
+  g.gain.value = s85OrigFaktor();
+  g.connect(lim);
+  return g;
+}
+function s85OrigRegler() {
+  const bv = $("booth-vol");
+  if (!bv || !bv.parentNode || $("s85-orig-db")) return;
+  const tag = document.createElement("span");
+  tag.className = "tag"; tag.id = "s85-orig-tag";
+  const r = document.createElement("input");
+  r.type = "range"; r.id = "s85-orig-db"; r.min = "0"; r.max = "12"; r.step = "1"; r.value = String(s85OrigDb);
+  r.style.cssText = "width:110px;accent-color:var(--amber)";
+  const wert = document.createElement("span");
+  wert.className = "tag"; wert.id = "s85-orig-wert";
+  const beschriften = () => {
+    tag.textContent = tt("🗣 Original", "🗣 Original");
+    wert.textContent = s85OrigDb > 0 ? "+" + s85OrigDb + " dB" : "0 dB";
+    r.title = tt("Play the original voice louder (only what you hear, not your recording)", "Original-Stimme lauter abspielen (nur zum Anhören, ändert nicht deine Aufnahme)");
+  };
+  r.oninput = () => {
+    const v = parseFloat(r.value);
+    s85OrigDb = Number.isFinite(v) ? Math.max(0, Math.min(12, v)) : 0;
+    try { localStorage.setItem("ss_orig_db", String(s85OrigDb)); } catch {}
+    beschriften();
+    try { if (recCueGain) recCueGain.gain.value = cueVolNow() * s85OrigFaktor(); } catch {}
+  };
+  beschriften();
+  bv.parentNode.append(tag, r, wert);
+  try { document.addEventListener("ss-langchange", beschriften); } catch {}
+}
+try { s85OrigRegler(); } catch {}
