@@ -1986,3 +1986,85 @@ test('patch 85 original volume slider in the booth: 0 to +12 dB, remembered, onl
   assert.ok(Math.abs(z.gain.value - 1.995) < 0.01);
   assert.match(w.document.getElementById('s85-orig-wert').textContent, /\+6 dB/);
 });
+
+function s86Fuellen(w) {
+  w.ev(`
+    scene = { id: 'xmas', lines: [{ t: 1, end: 2, text: 'Hallo' }, { t: 3, end: 4, text: 'Tschuess' }] };
+    myName = 'Ich';
+    window.mk = (n, f, kopf) => { const u = new Uint8Array(n); for (let i = 0; i < n; i++) u[i] = (i * f + 1) & 255; if (kopf) u.set(new TextEncoder().encode(kopf)); return u.buffer; };
+    window.A = mk(1000, 3, 'OggS');
+    pushLocalOuttake({ lineIdx: 0, text: 'Hallo', t: 1, end: 2, buf: A.slice(0), name: 'Ich', uid: 'a1' });
+    pushLocalOuttake({ lineIdx: 0, text: 'Hallo', t: 1, end: 2, buf: A.slice(0), name: 'Ich', uid: 'a2' });
+    pushLocalOuttake({ lineIdx: 0, text: 'Hallo', t: 1, end: 2, buf: new Uint8Array(A.slice(0)), name: 'Ich', uid: 'a3' });
+    pushLocalOuttake({ lineIdx: 0, text: 'Hallo', t: 1, end: 2, buf: mk(1000, 5), name: 'Ich', uid: 'a4' });
+    pushLocalOuttake({ lineIdx: 1, text: 'Tschuess', t: 3, end: 4, buf: mk(1200, 7), name: 'Nick', uid: 'b1' });
+  `);
+}
+
+test('patch 86 outtakes: the same recording counts once, other attempts stay, own current take is hidden', t => {
+  const w = app(t, `window.ev = c => eval(c);`);
+  s86Fuellen(w);
+  assert.equal(w.ev('outtakes.length'), 3, 'three copies of one attempt (also as a view) = one outtake');
+  assert.equal(w.ev('dedupeOuttakes(outtakes.concat(outtakes.map(o => Object.assign({}, o, { uid: "neu" + o.uid, buf: o.buf.slice(0) })))).length'), 3,
+    'copies with a new uid (pool echo, restore) do not come back');
+  assert.deepEqual(JSON.parse(w.ev('JSON.stringify(s86Liste().map(e => [e.o.lineIdx, e.o.name, e.nr]))')), [[0, 'Ich', 1], [0, 'Ich', 2], [1, 'Nick', 1]]);
+  w.ev(`takes[0] = A.slice(0)`);
+  assert.equal(w.ev('s86Liste().length'), 2, 'the attempt that is my current take is not an outtake');
+  w.ev(`takes[1] = outtakes.find(o => o.name === 'Nick').buf.slice(0)`);
+  assert.equal(w.ev('s86Liste().length'), 2, 'only my own takes hide outtakes');
+  assert.equal(w.ev('s86Endung(new Uint8Array(A))'), 'ogg');
+  assert.equal(w.ev('s86Endung(new Uint8Array([0x1a,0x45,0xdf,0xa3,0,0,0,0]))'), 'webm');
+  assert.equal(w.ev('s86Endung(new Uint8Array([0,0,0,0x20,0x66,0x74,0x79,0x70]))'), 'm4a');
+  assert.equal(w.ev('s86ReelAusUids(["b1"]).reel.length'), 1, 'host can play a selection for everyone');
+  assert.equal(w.ev('s86ReelAusUids(["gibtsnicht"], [s86Liste()[0].key]).reel[0].uid'), 'a4', 'matched by content, not only by uid');
+  assert.equal(w.ev('s86ReelAusUids([])'), undefined);
+});
+
+test('patch 86 outtakes: no hidden background cut after the premiere, watching does not record', async t => {
+  const w = app(t, `window.ev = c => eval(c);`);
+  s86Fuellen(w);
+  w.ev(`window.reelAufrufe = []; playOuttakesReel = async o => { reelAufrufe.push(o || null); }; premWatched = true; outtakesCache = null; scheduleOuttakesPrecache();`);
+  await delay(500);
+  assert.equal(w.ev('reelAufrufe.length'), 0, 'nothing is cut in the background');
+  assert.match(w.ev('playOuttakesReel.toString()'), /reelAufrufe/);
+  const src = fs.readFileSync(path.join(root, 'client.js'), 'utf8');
+  assert.match(src, /const auchCachen = quiet \|\| saveFile;/, 'watching alone never starts the recorder');
+});
+
+test('patch 86 outtakes picker: all attempts grouped by line, pick some, save them as a ZIP', async t => {
+  const w = app(t, `window.ev = c => eval(c);`);
+  s86Fuellen(w);
+  w.ev(`window.gespeichert = null; saveBlob = async (b, n) => { window.gespeichert = { b, n }; return 'download'; }; updateOuttakesBtn();`);
+  assert.match(w.document.getElementById('btn-outtakes').textContent, /\(3\)/, 'count without duplicates');
+  w.document.getElementById('btn-outtakes-dl').click();
+  const ov = w.document.getElementById('s86-ov');
+  assert.ok(ov && !ov.hidden, 'the picker opens');
+  assert.equal(ov.querySelectorAll('.s86-gruppe').length, 2, 'one group per line');
+  const boxen = [...ov.querySelectorAll('input[data-k]')];
+  assert.equal(boxen.length, 3);
+  assert.ok(boxen.every(b => b.checked), 'everything is ticked at first');
+  assert.match(w.document.getElementById('s86-zahl').textContent, /^3 /);
+  boxen[1].checked = false;
+  boxen[1].dispatchEvent(new w.Event('change', { bubbles: true }));
+  assert.match(w.document.getElementById('s86-zahl').textContent, /^2 /);
+  // Person ausblenden: Nick weg → nur noch 1 ausgewählt sichtbar
+  ov.querySelector('[data-s86="person"][data-n="Nick"]').click();
+  assert.equal(ov.querySelectorAll('input[data-k]').length, 2);
+  assert.match(w.document.getElementById('s86-zahl').textContent, /^1 /);
+  ov.querySelector('[data-s86="person"][data-n="Nick"]').click();
+  ov.querySelector('[data-s86="zip"]').click();
+  for (let i = 0; i < 100 && !w.gespeichert; i++) await delay(15);
+  assert.ok(w.gespeichert, 'a ZIP was saved');
+  assert.match(w.gespeichert.n, /^xmas_outtakes_auswahl_2\.zip$/);
+  const text = Buffer.from(await w.gespeichert.b.arrayBuffer()).toString('latin1');
+  assert.match(text, /(Zeile|Line) 001 - Ich - (Versuch|attempt) 1\.ogg/);
+  assert.match(text, /(Zeile|Line) 002 - Nick - (Versuch|attempt) 1\.webm/);
+  assert.doesNotMatch(text, /(Versuch|attempt) 2\./, 'the unticked attempt is not in the ZIP');
+  assert.match(text, /(Liste|List)\.txt/);
+  // Nach Person sortieren
+  const sel = w.document.getElementById('s86-sort');
+  sel.value = 'person'; sel.dispatchEvent(new w.Event('change', { bubbles: true }));
+  assert.deepEqual([...ov.querySelectorAll('.s86-gruppe')].map(g => g.textContent), ['Ich', 'Nick']);
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  assert.ok(ov.hidden, 'Escape closes');
+});

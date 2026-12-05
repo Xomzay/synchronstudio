@@ -2259,6 +2259,45 @@ body.cinema .s24-ecke{opacity:.04;pointer-events:none}
 .s24-akt button.s24-warn{border-color:rgba(229,72,77,.6);color:#ff9a9e}
 .s24-akt button.s24-scharf{background:var(--hot);color:#fff;border-color:var(--hot)}
 .s24-zu{margin-top:14px;width:100%}
+/* Fork-Patch 86: Outtakes-Auswahl */
+#s86-ov{position:fixed;inset:0;z-index:130;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(5,5,8,.72);backdrop-filter:blur(3px)}
+#s86-ov[hidden]{display:none!important}
+.s86{width:min(640px,100%);max-height:min(90vh,860px);display:flex;flex-direction:column;border:1px solid #55556a;border-radius:14px;
+  background:linear-gradient(180deg,#1b1b22,#121217);box-shadow:0 24px 70px rgba(0,0,0,.7);padding:0 18px 16px;overflow:hidden}
+.s86::before{content:"";display:block;flex:none;height:8px;margin:0 -18px 14px;background:repeating-linear-gradient(135deg,var(--hot) 0 10px,#15151b 10px 20px)}
+.s86 h3{margin:0 0 4px;font-family:var(--font-display);font-weight:400;letter-spacing:.03em;text-transform:uppercase;font-size:1.25rem;color:#f2f2f6}
+.s86-sub{margin:0 0 10px;color:var(--muted);font-size:.86rem}
+.s86-leer{color:var(--muted);text-align:center;padding:18px 0;margin:0}
+.s86-leiste{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px}
+.s86-leiste select{margin:0 0 0 auto;width:auto;padding:5px 30px 5px 10px;font-size:.78rem;border-radius:8px}
+.s86-leiste .tag{margin-left:auto;font-size:.78rem}
+.s86-chip{margin:0;padding:5px 11px;border-radius:999px;font:600 .76rem/1.2 var(--font-body);background:#15151b;border:1px solid #3a3a48;color:#e6e6ee}
+.s86-chip b{font-weight:700;color:var(--amber);margin-left:2px}
+.s86-chip.aus{opacity:.45;text-decoration:line-through}
+.s86-liste{flex:1 1 auto;min-height:120px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:#101015;padding:4px 8px 8px;margin-bottom:10px}
+.s86-gruppe{position:sticky;top:-4px;z-index:1;margin:6px -8px 4px;padding:7px 10px 5px;background:#17171e;border-bottom:1px solid var(--line);
+  font:700 .7rem/1.3 var(--font-mono);letter-spacing:.1em;text-transform:uppercase;color:#b9b9c6}
+.s86-gruppe span{display:block;font:500 .82rem/1.35 var(--font-body);letter-spacing:0;text-transform:none;color:#e6e6ee;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s86-ot{display:flex;align-items:center;gap:10px;padding:6px 4px;border-radius:8px;cursor:pointer}
+.s86-ot:hover{background:#1a1a22}
+.s86-ot input{width:18px;height:18px;margin:0;flex:none;accent-color:var(--hot)}
+.s86-ot button{margin:0;flex:none;width:34px;height:30px;padding:0;border-radius:8px;font-size:.8rem}
+.s86-wer{flex:1;min-width:0;font-weight:700;font-size:.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s86-wer small{display:block;font-weight:500;color:var(--muted);font-size:.76rem;overflow:hidden;text-overflow:ellipsis}
+.s86-job{margin:0 0 8px}
+.s86-job .bar{margin-top:0}
+.s86-jobreihe{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}
+.s86-jobreihe button{margin:0;padding:5px 12px;font-size:.78rem}
+.s86-meldung{margin:0 0 8px;min-height:0}
+.s86-meldung:empty{display:none}
+.s86-allebox{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:.84rem;color:#d8d8e2;cursor:pointer}
+.s86-allebox input{width:16px;height:16px;margin:0;accent-color:var(--hot)}
+.s86-akt{display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:none}
+.s86-akt button{margin:0;width:100%;padding:11px 12px;font-size:.9rem}
+.s86-akt button:first-child{grid-column:1/-1}
+.s86-akt button:disabled{opacity:.45;cursor:not-allowed}
+.s86-zu{margin-top:10px;width:100%;flex:none}
+@media (max-width:520px){.s86{padding:0 12px 12px}.s86::before{margin:0 -12px 12px}.s86-akt button{padding:9px 8px;font-size:.84rem}.s86-zu{margin-top:8px}.s86-liste{min-height:180px}}
 /* Lobby: Emoji-Reihe nicht mehr umbrechen lassen, Beschriftung darüber */
 #emoji-bar{flex-wrap:wrap}
 #emoji-bar > .tag{flex-basis:100%;margin:0 0 2px!important}
@@ -3141,10 +3180,10 @@ body:not(.s24-debug) #host-scene > div:last-child:has(#btn-check-scenes){display
       <button class="primary" id="btn-ach-close" data-i18n="ach.close">Close</button>
     </div>
   </div>
-  <script src="i18n.js?v=10.4.5"></script>
-  <script src="fix-webm-duration.js?v=10.4.5"></script>
-  <script src="reliability.js?v=10.4.5"></script>
-  <script src="client.js?v=10.4.5"></script>
+  <script src="i18n.js?v=10.5.0"></script>
+  <script src="fix-webm-duration.js?v=10.5.0"></script>
+  <script src="reliability.js?v=10.5.0"></script>
+  <script src="client.js?v=10.5.0"></script>
   <!-- Besucherzähler (GoatCounter) — Stats: https://synchronstudio.goatcounter.com -->
   <script data-goatcounter="https://synchronstudio.goatcounter.com/count"
           async src="https://gc.zgo.at/count.js"></script>

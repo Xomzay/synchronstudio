@@ -1,6 +1,6 @@
 # Synchronstudio — eigener Fork
 
-Stand: 30.11.2026 (Version 10.4.5 „Synchronstudio 2.4“, Fork-Patch 85). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
+Stand: 05.12.2026 (Version 10.5.0 „Synchronstudio 2.4“, Fork-Patch 86). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
 
 ## Was das ist
 
@@ -662,6 +662,25 @@ Patch 1–4 sind dem Entwickler gemeldet, 5–21 noch nicht. Übernimmt er einen
       Der Patch-84-Test „kein Knopf nach dem Mix“ ist angepasst: Der Knopf bleibt, aber `s84ZurueckInKabine()` bleibt `false`. Gegenprobe mit 10.4.4: alle sechs rot. `npm test` 118/118.
     - **Echter Chrome** (`harness/zurueck85.js`, Host und Gast): beide geben ab → Premiere → ZIP aus der Premiere → Gast zurück (3/3 Takes, erste Zeile, Knopf „Fertig — zurück zur Premiere“, Original-Regler da) → Zeile neu aufgenommen → Gast wieder in der Premiere, Host mischt neu, neue Aufnahme liegt beim Host, null JS-Fehler. Die Meldung „1 Line(s) aktualisiert“ wird danach vom Neuladen der Mischung („Fertig geladen …“) überschrieben; das ist richtig so.
 
+86. **Outtakes-Auswahl — und warum die Outtakes ruckelten, abstürzten und Standbilder speicherten** (05.12.2026, Version 10.5.0). Wortgetreu: „die outakes sind kaputt auf der sychnronseite. sie lagge nudn stürzen ap. der downlaod geht nichtl hnd wenn dan downladoe ic hstandbilder. alels laggt. es laggt. ma nhat 1000 mal den selben versuch. mach mal ne gründliche überarbeitung. das man aussucht von ALLEN outakes, die geordnet sind. welche man downlaoden wiull. das man die übersicht hat und alles“.
+    - **Ursache 1 (die größte): `vendor/mediabunny-1.65.2.min.mjs` war nie im Repo.** Im Repo lag unter `vendor/` nur PeerJS. Ohne Mediabunny scheitert `s2MediabunnyLaden()`, damit fielen der schnelle Outtakes-Schnitt (`s24OuttakesBauen`) UND „Video sofort“ immer auf den alten Echtzeit-Weg (Video abspielen + Leinwand + MediaRecorder) zurück: ruckelt, frisst Speicher, und verdeckt (anderer Tab, Overlay) liefert der Browser nur Standbilder. Die Datei kommt jetzt mit (unverändert, sha256 08149edc…, 723 375 Byte, `vendor/README.md` dazu). **Beim Hochladen immer prüfen, dass `vendor/` vollständig ist.**
+    - **Ursache 2: stiller Vorschnitt.** `scheduleOuttakesPrecache()` startete 350 ms nach der Premiere auf JEDEM Rechner `playOuttakesReel({quiet:true})` über alle Outtakes (bis 100). Jetzt sofort `return` (Schalter `S86_KEIN_VORSCHNITT`, `!== false` damit er auch vor dem Laden des Blocks greift).
+    - **Ursache 3: Anschauen schnitt mit.** `auchCachen` war `quiet || saveFile || !outtakesCacheReady()` — normales Anschauen startete also Leinwand + MediaRecorder. Jetzt `quiet || saveFile`.
+    - **Ursache 4: Dubletten.** `outtakeKey()` ging nach `uid`; Versuch zurückholen, Überspringen, ZIP-Einspielen und Pool-Echos legen dieselben Bytes mit neuer uid an. Jetzt Schlüssel `name|lineIdx|h:<Inhalt>` mit `outtakeInhalt()` (zwei 32-bit-Hashes über alle Bytes + Länge, gecacht in `_otInhaltCache` als WeakMap am Buffer). Ohne Buffer weiter der alte uid-/Größen-Schlüssel. Wirkt überall, wo `dedupeOuttakes`/`pushLocalOuttake`/`publishOuttakesPool` laufen.
+    - **Speicher:** `s24OuttakesBauen` lud das Szenenvideo als ArrayBuffer UND kopierte es in einen Blob. Jetzt `res.blob()` (eine Kopie, hält der Browser). Über `S86_VIDEO_GANZ_MAX` (250 MB, per HEAD-Anfrage gemessen) liest `MB.UrlSource` nur Teilbereiche. Gemessen: UrlSource überträgt bei einer 23-MB-Szene ~100 MB (Vorauslesen), deshalb nur für sehr große Videos. `quelle` wird mit `new URL(…, location.href)` absolut gemacht — `sceneVideoSrc()` liefert relative Pfade.
+    - **Auswahl** (Block „Fork-Patch 86“ am Ende von `client.js`, Präfix `s86`, Overlay `#s86-ov` / Karte `#s86`, CSS in `index.html` hinter `.s24-zu`): `btn-outtakes`, `btn-outtakes-dl` und `btn-outtakes-dl-overlay` öffnen nur noch `s86Oeffnen()`; `updateOuttakesBtn()` zeigt die Zahl ohne Dubletten und ruft `s86VielleichtNeu()` (neu zeichnen, wenn während des Öffnens neue Outtakes kommen).
+      - `s86Liste()`: `dedupeOuttakes(outtakes)`, ohne eigene Outtakes, die byte-gleich mit dem aktuellen Take sind; nummeriert „Versuch k“ je Person+Zeile.
+      - Gruppiert nach Zeile (Nummer, Rolle über `zipZeilenInfo`, Text) oder nach Person (`#s86-sort`), Personen-Chips blenden aus, „Alle auswählen“/„Keine“, Zahl + geschätzte Länge (`s86Dauer`: Zeilenlänge + 0,4 s, nach dem Anhören die echte Länge).
+      - Neue Outtakes sind angehakt (`s86.bekannt`), die Auswahl bleibt beim Neuzeichnen.
+      - ▶ je Versuch: nur Ton (`decodeAudioData` + BufferSource), nichts wird geschnitten, ein zweiter Klick stoppt.
+      - „▶ Auswahl anschauen“: `playOuttakesReel({ reel })` (neue Option `opts.reel`). Host mit Haken „Für alle im Raum abspielen“ (Standard an, wie früher) schickt `playOuttakes` mit `uids` und `keys`; Gäste und `hostCmd` nehmen `s86ReelAusUids(uids, keys)` — erst nach Inhalt, dann nach uid, ohne beides alles (alte Versionen).
+      - „⬇ Als Video speichern“: `s24OuttakesBauen(auswahl, …)` mit Balken und Abbrechen im Fenster, dann `saveBlob` als `<szene>_outtakes[_auswahl_N].mp4/webm`. Ohne WebCodecs: sichtbarer Echtzeit-Weg `playOuttakesReel({ save: true, reel })`, danach `outtakesCache = null`.
+      - „⬇ Nur Tondateien (ZIP)“: Originalaufnahmen 1:1 über `zipBauen`, Namen `Zeile 001 - Rolle - Name - Versuch 1.<endung>` (`s86Endung` erkennt webm/ogg/wav/m4a/mp3 am Dateikopf) plus `Liste.txt` mit den Texten.
+      - Während eines Schnitts sind alle drei Knöpfe gesperrt. Escape oder Klick daneben schließt (stoppt das Anhören).
+    - `downloadOuttakes()` und der Cache-Weg bleiben im Code, werden von den Knöpfen aber nicht mehr benutzt.
+    - **Prüfen:** drei Tests „patch 86 …“ (Dubletten/eigener Take/Dateiendung/Auswahl für alle; kein Vorschnitt nach der Premiere; Fenster: Gruppen, Häkchen, Person ausblenden, ZIP nur mit Auswahl, Sortierung, Escape). `npm test` 121/121.
+    - **Echter Chrome** (`harness/picker.js`, `harness/watch.js`, Server mit Range-Unterstützung): 8 Outtakes je dreifach eingespielt → 8 in der Liste; 6 ausgewählt → MP4 19,3 s in ~6 s, Kontaktbogen mit bewegten Bildern; ZIP mit 6 Dateien + Liste; Anschauen von 2 ausgewählten → genau 2 Clips, 0 MediaRecorder, kein Cache; 400 px breit geprüft.
+
 ## Karte von `client.js` (vollständige Durchsicht, 19.10.2026)
 
 Maße: 17.303 Zeilen, 932 KB, 635 Funktionen auf oberster Ebene, 289 globale `let`. Eine Datei, kein Modulsystem, alles im gleichen Sichtbarkeitsbereich — jede neue Variable auf oberster Ebene ist damit global.
@@ -731,7 +750,7 @@ Zeilen dürfen mehrere Rollen in `chars` haben: Das sind gemeinsame Zeilen, beid
 
 ```
 npm ci --ignore-scripts --no-audit --no-fund
-npm test                                   # 118 Tests, müssen alle bestehen
+npm test                                   # 121 Tests, müssen alle bestehen
 node tools/sync-scene-index.cjs --check    # Index muss exakt passen, sonst veröffentlicht die Automatik nicht
 node --check client.js
 ```

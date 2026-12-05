@@ -5,7 +5,7 @@
    Modus B: Realtime (eigene Videos ohne Timings)
    ═══════════════════════════════════════════════════════════════ */
 
-const APP_VERSION = "10.4.5";
+const APP_VERSION = "10.5.0";
 
 // Letzte Fehler & Warnungen für „🐞 Problem melden“ mitschreiben — bleibt nur im Speicher
 // dieses Browsers, verschickt wird nichts automatisch.
@@ -891,6 +891,19 @@ document.body.insertAdjacentHTML("beforeend",
    </div>`);
 
 const PATCH_NOTES = [
+  { v: "10.5.0", items: [
+    "🎬 Outtakes neu: Ein Fenster mit ALLEN Versuchen, geordnet nach Zeile oder Person. Jeden Versuch mit ▶ einzeln anhören, anhaken was du willst, Personen ein- und ausblenden.",
+    "⬇ Gespeichert wird nur deine Auswahl — als Video (schnell geschnitten, nicht mehr in Echtzeit) oder als Tondateien im ZIP mit Liste, wer was gesagt hat.",
+    "🛠 Behoben: Derselbe Versuch stand oft dutzendfach in den Outtakes. Gleiche Aufnahmen werden jetzt erkannt und nur einmal gezeigt.",
+    "🛠 Behoben: Nach der Premiere schnitt jeder Rechner im Hintergrund alle Outtakes vor — das ließ die Seite ruckeln oder abstürzen. Geschnitten wird jetzt nur, was du speicherst. Auch beim Anschauen wird nicht mehr nebenbei aufgenommen.",
+    "🛠 Behoben: Gespeicherte Outtakes-Videos mit Standbild. Und das Szenenvideo wird zum Schneiden nicht mehr komplett in den Speicher geladen."
+  ], itemsEn: [
+    "🎬 New outtakes: one window with ALL attempts, ordered by line or person. Listen to each attempt with ▶, tick what you want, show or hide people.",
+    "⬇ Only your selection is saved — as a video (cut fast, no longer in real time) or as audio files in a ZIP with a list of who said what.",
+    "🛠 Fixed: the same attempt often appeared dozens of times. Identical recordings are now recognized and shown once.",
+    "🛠 Fixed: after the premiere every computer pre-cut all outtakes in the background — that made the page stutter or crash. Now only what you save gets cut. Watching no longer records on the side either.",
+    "🛠 Fixed: saved outtake videos with a frozen picture. And the scene video is no longer loaded fully into memory for cutting."
+  ] },
   { v: "10.4.5", items: [
     "↩ Zurück zu den Aufnahmen — auch nach dem Mix: Im Premiere-Bildschirm (und im Warteraum) kommst du jederzeit zurück in die Kabine, mit ALLEN deinen Lines. Neu aufnehmen, blättern, Einstellungen ändern — „✅ Fertig“ schickt nur, was sich geändert hat, und die Premiere wird einmal neu gemischt. Niemand muss neu abgeben.",
     "📦 „Zwischenstand als ZIP sichern“ jetzt auch im Premiere-Bildschirm.",
@@ -6260,8 +6273,8 @@ async function handleHostCmd(msg, sender) {
       playMix(false);
       break;
     case "playOuttakes":
-      broadcast({ t: "playOuttakes" });
-      playOuttakesReel();
+      broadcast({ t: "playOuttakes", uids: Array.isArray(msg.uids) ? msg.uids : undefined, keys: Array.isArray(msg.keys) ? msg.keys : undefined });
+      playOuttakesReel(s86ReelAusUids(msg.uids, msg.keys));
       break;
     default:
       console.warn("unbekannter hostCmd", msg.cmd);
@@ -6935,7 +6948,7 @@ function handleMsgInner(msg, conn) {
     }
     case "playOuttakes":
       // Host spielt lokal selbst — Echo/Doppelstart vermeiden
-      if (!isHost) playOuttakesReel();
+      if (!isHost) playOuttakesReel(s86ReelAusUids(msg.uids, msg.keys));
       break;
     case "tttState": ttt = msg.ttt; renderTTT(); break;
     case "rpsState": rps = msg.rps; renderRPS(); break;
@@ -12575,7 +12588,27 @@ function outtakeBufOk(buf) { return !!(buf && (buf.byteLength || 0) >= OUTTAKE_M
 // der Entwickler macht es jetzt selbst (40 pro Spieler, 100 im Pool) und kürzt mit
 // fairTrimOuttakes() reihum pro Spieler — besser als unsere alte begrenzeOuttakePool(),
 // die einfach die ersten nahm und damit den zuletzt Abgebenden komplett verlieren konnte.
+// Fork-Patch 86: Schlüssel nach INHALT. Vorher nach uid — derselbe Versuch kam so dutzendfach in
+// die Outtakes (jedes „Versuch zurückholen“, Überspringen, ZIP-Einspielen legt eine neue Kopie
+// mit neuer uid an). Gleiche Bytes = gleicher Versuch, egal wie oft er durchgereicht wurde.
+const _otInhaltCache = new WeakMap();
+function outtakeInhalt(o) {
+  const b = o && o.buf;
+  if (!b || typeof b !== "object") return null;
+  try {
+    const alt = _otInhaltCache.get(b); if (alt) return alt;
+    const u8 = b instanceof ArrayBuffer ? new Uint8Array(b) : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : null;
+    if (!u8 || !u8.length) return null;
+    let x = 0x811c9dc5, y = 0x01000193 ^ u8.length;
+    for (let i = 0; i < u8.length; i++) { x ^= u8[i]; x = Math.imul(x, 0x01000193); y = Math.imul(y ^ u8[i], 0x5bd1e995); }
+    const h = (x >>> 0).toString(36) + (y >>> 0).toString(36) + "." + u8.length;
+    _otInhaltCache.set(b, h);
+    return h;
+  } catch { return null; }
+}
 function outtakeKey(o) {
+  const h = outtakeInhalt(o);
+  if (h) return String(o.name || "?") + "|" + String(o.lineIdx) + "|h:" + h;
   // Verschiedene Fehlversuche derselben Line behalten (uid); ohne uid Fallback auf Größe
   if (o && o.uid != null) return String(o.name || "?") + "|" + String(o.lineIdx) + "|u:" + o.uid;
   const len = o && o.buf ? (o.buf.byteLength || 0) : 0;
@@ -15608,29 +15641,14 @@ function updateOuttakesBtn() {
   }
   if (bar) bar.classList.add("show");
   try { preloadOuttakesTransition(); } catch {}
-  if (otBtn) otBtn.textContent = tt("🎬 Watch outtakes (", "🎬 Outtakes anschauen (") + outtakes.length + ")";
-  if (dlBtn) {
-    if (outtakesCacheReady()) {
-      dlBtn.textContent = tt("⬇ Save now (ready!)", "⬇ Sofort speichern (fertig!)");
-    } else if (outtakesCachePending || (outtakesPlaying && outtakesQuietJob)) {
-      dlBtn.textContent = tt("⬇ Save (still cutting …)", "⬇ Speichern (schneidet noch …)");
-    } else {
-      dlBtn.textContent = tt("⬇ Save outtakes (", "⬇ Outtakes speichern (") + outtakes.length + ")";
-    }
-  }
-  if (hint) {
-    hint.textContent = outtakesCacheReady()
-      ? outtakes.length + tt(" bloopers · ready to save now", " Bloopers · Sofort speichern bereit")
-      : (outtakesCachePending || outtakesQuietJob)
-        ? outtakes.length + tt(" bloopers · cutting in background …", " Bloopers · wird im Hintergrund geschnitten …")
-        : outtakes.length + tt(" bloopers · saving cuts briefly in background", " Bloopers · Speichern schneidet kurz im Hintergrund");
-  }
-  if (ovDl) {
-    ovDl.style.display = "";
-    ovDl.textContent = outtakesCacheReady()
-      ? tt("⬇ Save now", "⬇ Sofort speichern")
-      : tt("⬇ Save reel", "⬇ Reel speichern");
-  }
+  // Fork-Patch 86: Zahl ohne Dubletten; beide Knöpfe führen in die Auswahl
+  let anzahl = outtakes.length;
+  try { anzahl = s86Liste().length; } catch {}
+  if (otBtn) otBtn.textContent = tt("🎬 Outtakes (", "🎬 Outtakes (") + anzahl + ")";
+  if (dlBtn) dlBtn.textContent = tt("⬇ Choose & save …", "⬇ Auswählen & speichern …");
+  if (hint) hint.textContent = anzahl + tt(" attempts · listen, pick, save", " Versuche · anhören, auswählen, speichern");
+  if (ovDl) { ovDl.style.display = ""; ovDl.textContent = tt("⬇ Save …", "⬇ Speichern …"); }
+  try { s86VielleichtNeu(); } catch {}
 }
 
 // ── Outtakes-Reel: anschauen + Hintergrund-Schnitt für Sofort-Speichern ──
@@ -15925,6 +15943,10 @@ function markPremWatched() {
 }
 function scheduleOuttakesPrecache() {
   clearTimeout(outtakesPrecacheTimer);
+  // Fork-Patch 86: kein stiller Schnitt aller Outtakes mehr nach der Premiere. Der lief bei jedem
+  // im Raum, mit bis zu 100 Clips, und ließ die Seite ruckeln oder abstürzen — auch bei allen, die
+  // gar nichts speichern wollten. Geschnitten wird nur noch, was jemand in der Auswahl anfordert.
+  if (S86_KEIN_VORSCHNITT !== false) return;
   if (!outtakes.length || outtakesCacheReady() || !premWatched) return;
   outtakesPrecacheTimer = setTimeout(() => {
     if (!outtakes.length || outtakesCacheReady() || outtakesPlaying || outtakesCachePending) return;
@@ -15973,7 +15995,9 @@ async function playOuttakesReel(opts) {
   if (saveFile) outtakesSaveWhenReady = false;
   outtakesDidSaveBlob = false;
   outtakes = dedupeOuttakes(outtakes);
-  const reel = outtakes.slice();
+  // Fork-Patch 86: nur die ausgewählten Outtakes (aus der Auswahl), sonst alle
+  const teilAuswahl = !!(opts && Array.isArray(opts.reel) && opts.reel.length);
+  const reel = teilAuswahl ? opts.reel.slice() : outtakes.slice();
   const ov = $("outtakes-overlay");
   const v = $("outtakes-video");
   const lab = $("outtakes-label");
@@ -15987,7 +16011,9 @@ async function playOuttakesReel(opts) {
     return;
   }
 
-  const auchCachen = quiet || saveFile || !outtakesCacheReady();
+  // Fork-Patch 86: Anschauen schneidet nicht mehr nebenbei mit (Leinwand + MediaRecorder beim
+  // Abspielen = Ruckeln). Gespeichert wird über die Auswahl, ohne Echtzeit.
+  const auchCachen = quiet || saveFile;
   if (auchCachen) {
     outtakesCache = null;
     if (!outtakesCachePending) {
@@ -16345,15 +16371,10 @@ async function downloadOuttakes() {
     await playOuttakesReel({ quiet: true, save: true });
   }
 }
-$("btn-outtakes") && ($("btn-outtakes").onclick = () => {
-  SFX.click();
-  // Host startet für alle — Gäste dürfen lokal trotzdem nachstarten, falls sie verpasst haben
-  if (iAmLogicalHost() && !isHost) sendHost({ t: "hostCmd", cmd: "playOuttakes" });
-  else if (isHost) broadcast({ t: "playOuttakes" });
-  playOuttakesReel();
-});
-$("btn-outtakes-dl") && ($("btn-outtakes-dl").onclick = () => { SFX.click(); downloadOuttakes(); });
-$("btn-outtakes-dl-overlay") && ($("btn-outtakes-dl-overlay").onclick = () => { SFX.click(); downloadOuttakes(); });
+// Fork-Patch 86: beide Knöpfe öffnen die Outtakes-Auswahl (anhören, auswählen, anschauen, speichern)
+$("btn-outtakes") && ($("btn-outtakes").onclick = () => { SFX.click(); s86Oeffnen(); });
+$("btn-outtakes-dl") && ($("btn-outtakes-dl").onclick = () => { SFX.click(); s86Oeffnen(); });
+$("btn-outtakes-dl-overlay") && ($("btn-outtakes-dl-overlay").onclick = () => { SFX.click(); s86Oeffnen(); });
 $("btn-outtakes-close") && ($("btn-outtakes-close").onclick = () => {
   outtakeAbort = true;
   silenceOuttakesTransBus();
@@ -23130,13 +23151,32 @@ async function s24OuttakesBauen(reel, fortschritt, abbrechen) {
   const zeit = k => { const j = performance.now(); zeiten[k] = Math.round(j - zl); zl = j; s24OtStand = k; };
   s24OtStand = "laden";
   const MB = await s2MediabunnyLaden();
-  const res = await fetch(sceneVideoSrc());
-  if (!res.ok) throw new Error("Video HTTP " + res.status);
-  const vidAb = await res.arrayBuffer();
-  s24OtStand = "video da " + Math.round(vidAb.byteLength / 1048576) + " MB";
+  // Fork-Patch 86: Szenenvideo nicht mehr doppelt in den Speicher (vorher ArrayBuffer + Blob-Kopie).
+  // Normale Szenen: einmal als Blob laden (eine Übertragung, der Browser hält es). Sehr große Videos
+  // (ganze Folgen): nur die gebrauchten Stellen per Teil-Anfragen lesen — sonst Tab-Absturz.
+  let quelle = sceneVideoSrc();
+  try { quelle = new URL(quelle, location.href).href; } catch {}
+  let input = null, vt = null, groesse = 0;
+  if (/^https?:/i.test(quelle) && MB.UrlSource) {
+    try { const kopf = await fetch(quelle, { method: "HEAD" }); if (kopf.ok) groesse = +(kopf.headers.get("content-length") || 0); } catch {}
+  }
+  if (groesse > S86_VIDEO_GANZ_MAX) {
+    try {
+      input = new MB.Input({ source: new MB.UrlSource(quelle), formats: MB.ALL_FORMATS });
+      vt = await input.getPrimaryVideoTrack();
+      if (!vt) { input = null; }
+    } catch (e) { console.warn("[86] Video per Teil-Anfragen ging nicht — lade ganz:", e); input = null; vt = null; }
+  }
+  if (!input) {
+    const res = await fetch(quelle);
+    if (!res.ok) throw new Error("Video HTTP " + res.status);
+    const vidBlob = await res.blob();
+    s24OtStand = "video da " + Math.round(vidBlob.size / 1048576) + " MB";
+    pruef();
+    input = new MB.Input({ source: new MB.BlobSource(vidBlob), formats: MB.ALL_FORMATS });
+    vt = await input.getPrimaryVideoTrack();
+  }
   pruef();
-  const input = new MB.Input({ source: new MB.BlobSource(new Blob([vidAb])), formats: MB.ALL_FORMATS });
-  const vt = await input.getPrimaryVideoTrack();
   if (!vt) throw new Error("keine Videospur");
   const dauerVid = await input.computeDuration();
   const w = Math.max(16, (vt.displayWidth || 1280) & ~1), h = Math.max(16, (vt.displayHeight || 720) & ~1);
@@ -23608,3 +23648,345 @@ function s85OrigRegler() {
   try { document.addEventListener("ss-langchange", beschriften); } catch {}
 }
 try { s85OrigRegler(); } catch {}
+
+// ═══════════════════════════════════════════════════════════════════
+// Fork-Patch 86: Outtakes-Auswahl (05.12.2026, Version 10.5.0)
+// Vorher: „Outtakes anschauen“ spielte bei allen sofort ALLE Clips ab und schnitt dabei in
+// Echtzeit mit, nach der Premiere schnitt jeder Rechner still alle Outtakes vor (bis zu 100),
+// und derselbe Versuch stand oft dutzendfach drin. Folge: Ruckeln, Abstürze, Downloads mit
+// Standbildern. Jetzt: ein Fenster mit allen Versuchen, nach Zeile oder Person geordnet,
+// jeder einzeln anhörbar (nur Ton, nichts wird geschnitten), Häkchen für die Auswahl.
+// Gespeichert wird nur die Auswahl — als Video (ohne Echtzeit) oder als Tondateien im ZIP.
+// ═══════════════════════════════════════════════════════════════════
+var S86_KEIN_VORSCHNITT = true;
+var S86_VIDEO_GANZ_MAX = 250 * 1048576;   // größer → Szenenvideo per Teil-Anfragen statt ganz laden
+const s86 = { auswahl: new Set(), bekannt: new Set(), aus: new Set(), sort: "zeile", quelle: null, spielt: null, job: null, fuerAlle: true, dauer: new Map(), map: new Map(), sig: "" };
+
+/** Alle Outtakes ohne Dubletten, ohne die eigenen, die genau der aktuelle Take sind. */
+function s86Liste() {
+  const liste = dedupeOuttakes(outtakes).filter(o => outtakeBufOk(o && o.buf));
+  const raus = new Set();
+  try {
+    for (const k of Object.keys(takes || {})) {
+      const t = takes[k];
+      if (!(t instanceof ArrayBuffer)) continue;
+      const h = outtakeInhalt({ buf: t });
+      if (h) raus.add(String(myName || "?") + "|" + String(k) + "|h:" + h);
+    }
+  } catch {}
+  const zaehler = new Map();
+  const out = [];
+  for (const o of liste) {
+    const key = outtakeKey(o);
+    if (raus.has(key)) continue;
+    const zk = String(o.name || "?") + "|" + o.lineIdx;
+    const nr = (zaehler.get(zk) || 0) + 1; zaehler.set(zk, nr);
+    out.push({ o, key, nr });
+  }
+  return out;
+}
+function s86Dauer(e) {
+  const z = Math.max(0, ((e.o.end || 0) - (e.o.t || 0)));
+  const lang = Math.max(0.8, z + 0.4);
+  const echt = s86.dauer.get(e.key);
+  return echt != null ? Math.min(echt, lang) : lang;
+}
+function s86Sortiert(liste) {
+  const l = liste.slice();
+  const nach = (a, b) => (a.o.lineIdx - b.o.lineIdx) || String(a.o.name || "").localeCompare(String(b.o.name || "")) || (a.nr - b.nr);
+  if (s86.sort === "person") l.sort((a, b) => String(a.o.name || "").localeCompare(String(b.o.name || "")) || nach(a, b));
+  else l.sort(nach);
+  return l;
+}
+function s86Sichtbar(liste) { return liste.filter(e => !s86.aus.has(String(e.o.name || "?"))); }
+/** Was gespeichert/angeschaut wird: sichtbar UND angehakt, in der angezeigten Reihenfolge. */
+function s86Auswahl() {
+  return s86Sortiert(s86Sichtbar(s86Liste())).filter(e => s86.auswahl.has(e.key));
+}
+/** Host spielt eine Auswahl für alle: erst nach Inhalt (gleich auf jedem Rechner), dann nach uid. */
+function s86ReelAusUids(uids, keys) {
+  const liste = dedupeOuttakes(outtakes);
+  let r = [];
+  if (Array.isArray(keys) && keys.length) {
+    const nachKey = new Map(liste.map(o => [outtakeKey(o), o]));
+    r = keys.map(k => nachKey.get(String(k))).filter(Boolean);
+  }
+  if (!r.length && Array.isArray(uids) && uids.length) {
+    const set = new Set(uids.map(String));
+    r = liste.filter(o => o && o.uid != null && set.has(String(o.uid)));
+  }
+  return r.length ? { reel: r } : undefined;
+}
+function s86Zeit(sek) {
+  sek = Math.max(0, Math.round(sek));
+  return Math.floor(sek / 60) + ":" + String(sek % 60).padStart(2, "0");
+}
+function s86Oeffnen() {
+  let ov = $("s86-ov");
+  if (!ov) {
+    ov = document.createElement("div");
+    ov.id = "s86-ov"; ov.hidden = true;
+    ov.setAttribute("role", "dialog"); ov.setAttribute("aria-modal", "true");
+    ov.innerHTML = '<div class="s86" id="s86"></div>';
+    ov.addEventListener("click", e => {
+      if (e.target === ov) { s86Schliessen(); return; }
+      const b = e.target.closest("[data-s86]");
+      if (b) { e.preventDefault(); s86Aktion(b.getAttribute("data-s86"), b); }
+    });
+    ov.addEventListener("change", e => {
+      const t = e.target;
+      if (t && t.matches && t.matches("input[data-k]")) {
+        const k = t.getAttribute("data-k");
+        if (t.checked) s86.auswahl.add(k); else s86.auswahl.delete(k);
+        s86ZahlZeigen();
+      } else if (t && t.id === "s86-sort") { s86.sort = t.value; s86Zeichnen(); }
+      else if (t && t.id === "s86-alle") { s86.fuerAlle = !!t.checked; }
+    });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && ov && !ov.hidden) s86Schliessen(); });
+    document.addEventListener("ss-langchange", () => { try { if (!ov.hidden) s86Zeichnen(); } catch {} });
+    document.body.appendChild(ov);
+  }
+  ov.hidden = false;
+  s86Zeichnen();
+}
+function s86Schliessen() {
+  s86HoerStopp();
+  const ov = $("s86-ov"); if (ov) ov.hidden = true;
+}
+function s86Offen() { const ov = $("s86-ov"); return !!(ov && !ov.hidden); }
+/** Aus updateOuttakesBtn: kommen neue Outtakes, während das Fenster offen ist → neu zeichnen. */
+function s86VielleichtNeu() {
+  if (!s86Offen()) return;
+  const sig = s86Liste().map(e => e.key).join(",");
+  if (sig !== s86.sig) s86Zeichnen();
+}
+function s86Zeichnen() {
+  const box = $("s86"); if (!box) return;
+  const liste = s86Liste();
+  s86.sig = liste.map(e => e.key).join(",");
+  s86.map = new Map(liste.map(e => [e.key, e]));
+  for (const e of liste) if (!s86.bekannt.has(e.key)) { s86.bekannt.add(e.key); s86.auswahl.add(e.key); }   // Neues ist angehakt
+  for (const k of [...s86.auswahl]) if (!s86.map.has(k)) s86.auswahl.delete(k);
+  const personen = new Map();
+  for (const e of liste) { const n = String(e.o.name || "?"); personen.set(n, (personen.get(n) || 0) + 1); }
+  const zeigen = s86Sortiert(s86Sichtbar(liste));
+  let html = "";
+  html += '<h3>🎬 ' + esc(tt("Outtakes", "Outtakes")) + '</h3>';
+  html += '<p class="s86-sub">' + esc(liste.length + tt(" attempts — tick what you want, ▶ to listen. Nothing is cut until you save.",
+    " Versuche — anhaken, was du willst, ▶ zum Anhören. Geschnitten wird erst beim Speichern.")) + '</p>';
+  if (!liste.length) {
+    html += '<p class="s86-leer">' + esc(tt("No outtakes yet.", "Noch keine Outtakes.")) + '</p>';
+  } else {
+    html += '<div class="s86-leiste">';
+    if (personen.size > 1) {
+      for (const [n, c] of personen) {
+        html += '<button type="button" class="s86-chip' + (s86.aus.has(n) ? " aus" : "") + '" data-s86="person" data-n="' + esc(n) + '" title="' +
+          esc(tt("Show/hide this person", "Diese Person ein-/ausblenden")) + '">' + esc(n) + ' <b>' + c + '</b></button>';
+      }
+    }
+    html += '<select id="s86-sort" aria-label="' + esc(tt("Order", "Reihenfolge")) + '">' +
+      '<option value="zeile"' + (s86.sort === "zeile" ? " selected" : "") + '>' + esc(tt("By line", "Nach Zeile")) + '</option>' +
+      '<option value="person"' + (s86.sort === "person" ? " selected" : "") + '>' + esc(tt("By person", "Nach Person")) + '</option></select>';
+    html += '</div>';
+    html += '<div class="s86-leiste"><button type="button" class="s86-chip" data-s86="alle">' + esc(tt("Select all", "Alle auswählen")) +
+      '</button><button type="button" class="s86-chip" data-s86="keine">' + esc(tt("None", "Keine")) + '</button><span class="tag" id="s86-zahl"></span></div>';
+    html += '<div class="s86-liste" id="s86-liste">';
+    let gruppe = null;
+    for (const e of zeigen) {
+      const o = e.o, info = zipZeilenInfo(o.lineIdx);
+      const g = s86.sort === "person" ? "p|" + o.name : "z|" + o.lineIdx;
+      if (g !== gruppe) {
+        gruppe = g;
+        if (s86.sort === "person") html += '<div class="s86-gruppe">' + esc(o.name || "?") + '</div>';
+        else html += '<div class="s86-gruppe">' + esc(tt("Line ", "Zeile ") + (o.lineIdx + 1) + (info.rolle ? " · " + info.rolle : "")) +
+          '<span>„' + esc(String(info.text || o.text || "").slice(0, 120)) + '“</span></div>';
+      }
+      const unten = s86.sort === "person"
+        ? tt("Line ", "Zeile ") + (o.lineIdx + 1) + " · " + tt("attempt ", "Versuch ") + e.nr + " · „" + String(info.text || o.text || "").slice(0, 60) + "“"
+        : tt("Attempt ", "Versuch ") + e.nr + " · " + s86Dauer(e).toFixed(1).replace(".", ",") + " s";
+      html += '<label class="s86-ot"><input type="checkbox" data-k="' + esc(e.key) + '"' + (s86.auswahl.has(e.key) ? " checked" : "") + '>' +
+        '<button type="button" class="ghost" data-s86="hoer" data-k="' + esc(e.key) + '" aria-label="' + esc(tt("Listen", "Anhören")) + '">' + (s86.spielt === e.key ? "⏹" : "▶") + '</button>' +
+        '<span class="s86-wer">' + esc(s86.sort === "person" ? (info.rolle || o.name || "?") : (o.name || "?")) + '<small>' + esc(unten) + '</small></span></label>';
+    }
+    if (!zeigen.length) html += '<p class="s86-leer">' + esc(tt("All people hidden.", "Alle Personen ausgeblendet.")) + '</p>';
+    html += '</div>';
+  }
+  html += '<div class="s86-job" id="s86-job"' + (s86.job ? "" : " hidden") + '><div class="bar"><i id="s86-bar" style="width:' + (s86.job ? s86.job.pct : 0) + '%"></i></div>' +
+    '<div class="s86-jobreihe"><span class="tag" id="s86-jobtext">' + esc(s86.job ? s86.job.text : "") + '</span><button type="button" class="ghost" data-s86="stop">' + esc(tt("Cancel", "Abbrechen")) + '</button></div></div>';
+  html += '<p class="tag s86-meldung" id="s86-meldung"></p>';
+  if (liste.length) {
+    if (iAmLogicalHost() || isHost) html += '<label class="s86-allebox"><input type="checkbox" id="s86-alle"' + (s86.fuerAlle ? " checked" : "") + '> ' +
+      esc(tt("Play for everyone in the room", "Für alle im Raum abspielen")) + '</label>';
+    html += '<div class="s86-akt">' +
+      '<button type="button" class="big btn-outtakes-hot" data-s86="ansehen">' + esc(tt("▶ Watch selection", "▶ Auswahl anschauen")) + '</button>' +
+      '<button type="button" class="big" data-s86="video">' + esc(tt("⬇ Save as video", "⬇ Als Video speichern")) + '</button>' +
+      '<button type="button" class="big ghost" data-s86="zip">' + esc(tt("⬇ Audio files only (ZIP)", "⬇ Nur Tondateien (ZIP)")) + '</button></div>';
+  }
+  html += '<button type="button" class="ghost s86-zu" data-s86="zu">' + esc(tt("Close", "Schließen")) + '</button>';
+  box.innerHTML = html;
+  s86ZahlZeigen();
+}
+function s86ZahlZeigen() {
+  const el = $("s86-zahl"); if (!el) return;
+  const sel = s86Auswahl();
+  const sek = sel.reduce((s, e) => s + s86Dauer(e), 0);
+  el.textContent = sel.length + tt(" selected · about ", " ausgewählt · etwa ") + s86Zeit(sek) + " min";
+  document.querySelectorAll('#s86 [data-s86="ansehen"], #s86 [data-s86="video"], #s86 [data-s86="zip"]').forEach(b => { b.disabled = !sel.length || !!s86.job; });
+}
+function s86Melden(text, fehler) {
+  const el = $("s86-meldung"); if (!el) return;
+  el.textContent = text || ""; el.style.color = fehler ? "var(--hot)" : "";
+}
+function s86Aktion(was, knopf) {
+  if (was === "zu") return s86Schliessen();
+  if (was === "alle") { for (const e of s86Sichtbar(s86Liste())) s86.auswahl.add(e.key); return s86Zeichnen(); }
+  if (was === "keine") { for (const e of s86Sichtbar(s86Liste())) s86.auswahl.delete(e.key); return s86Zeichnen(); }
+  if (was === "person") { const n = knopf.getAttribute("data-n"); if (s86.aus.has(n)) s86.aus.delete(n); else s86.aus.add(n); return s86Zeichnen(); }
+  if (was === "hoer") return s86Hoeren(knopf.getAttribute("data-k"));
+  if (was === "stop") { if (s86.job) s86.job.stop = true; return; }
+  const sel = s86Auswahl();
+  if (!sel.length) return s86Melden(tt("Tick at least one outtake first.", "Erst mindestens ein Outtake anhaken."), true);
+  if (was === "ansehen") return s86Ansehen(sel);
+  if (was === "video") return s86Video(sel);
+  if (was === "zip") return s86Zip(sel);
+}
+// ── Anhören (nur Ton, nichts wird geschnitten) ──
+function s86HoerStopp() {
+  const q = s86.quelle; s86.quelle = null;
+  const k = s86.spielt; s86.spielt = null;
+  try { if (q) q.stop(); } catch {}
+  if (k) s86Knopf(k);
+}
+function s86Knopf(key) {
+  document.querySelectorAll('#s86 button[data-s86="hoer"]').forEach(b => { if (b.getAttribute("data-k") === key) b.textContent = s86.spielt === key ? "⏹" : "▶"; });
+}
+async function s86Hoeren(key) {
+  const war = s86.spielt;
+  s86HoerStopp();
+  if (war === key) return;
+  const e = s86.map.get(key); if (!e) return;
+  try {
+    const ctx = getCtx();
+    if (ctx.state === "suspended") try { await ctx.resume(); } catch {}
+    const ab = await ctx.decodeAudioData(await outtakeAudioCopy(e.o.buf));
+    s86.dauer.set(key, ab.duration);
+    const src = ctx.createBufferSource(); src.buffer = ab;
+    const g = ctx.createGain(); g.gain.value = 1.1;
+    src.connect(g).connect(ctx.destination);
+    src.onended = () => { if (s86.quelle === src) { s86.quelle = null; s86.spielt = null; s86Knopf(key); } };
+    s86.quelle = src; s86.spielt = key;
+    src.start();
+    s86Knopf(key);
+  } catch (err) {
+    console.warn("[86] Anhören:", err);
+    s86Melden(tt("⚠ This attempt can't be played.", "⚠ Dieser Versuch lässt sich nicht abspielen."), true);
+  }
+}
+// ── Anschauen ──
+function s86Ansehen(sel) {
+  if (outtakesPlaying) return s86Melden(tt("Outtakes are still playing.", "Outtakes laufen noch."), true);
+  const reel = sel.map(e => e.o);
+  s86Schliessen();
+  if (s86.fuerAlle && (isHost || iAmLogicalHost())) {
+    const uids = reel.map(o => o.uid).filter(u => u != null).map(String);
+    const keys = sel.map(e => e.key);
+    try {
+      if (iAmLogicalHost() && !isHost) sendHost({ t: "hostCmd", cmd: "playOuttakes", uids, keys });
+      else if (isHost) broadcast({ t: "playOuttakes", uids, keys });
+    } catch (e) { console.warn("[86] Für alle abspielen:", e); }
+  }
+  playOuttakesReel({ reel }).catch(e => console.warn("[86] Anschauen:", e));
+}
+// ── Als Video speichern (nur die Auswahl, ohne Echtzeit) ──
+function s86DateiStamm(sel) {
+  const alle = s86Liste().length;
+  return (scene && scene.id ? scene.id : "synchro") + "_outtakes" + (sel.length < alle ? "_auswahl_" + sel.length : "");
+}
+function s86JobStand(text, pct) {
+  if (!s86.job) return;
+  if (text != null) s86.job.text = text;
+  if (pct != null) s86.job.pct = Math.max(0, Math.min(100, pct));
+  const bar = $("s86-bar"), t = $("s86-jobtext"), box = $("s86-job");
+  if (box) box.hidden = false;
+  if (bar) bar.style.width = s86.job.pct + "%";
+  if (t) t.textContent = s86.job.text;
+}
+async function s86Video(sel) {
+  if (s86.job) return;
+  if (outtakesPlaying) return s86Melden(tt("Outtakes are still playing — wait until they end.", "Outtakes laufen noch — erst zu Ende laufen lassen."), true);
+  const reel = sel.map(e => e.o);
+  const stamm = s86DateiStamm(sel);
+  s86Melden("");
+  if (!s24OuttakesOfflineMoeglich()) {
+    // Ohne WebCodecs nur der alte Weg: einmal in Echtzeit abspielen und mitschneiden — sichtbar,
+    // denn verdeckt liefert der Browser nur Standbilder.
+    s86Schliessen();
+    try { showToast(tt("This browser can't cut fast — the reel plays once while recording. Keep the window in front.",
+      "Dieser Browser kann nicht schnell schneiden — das Reel läuft einmal durch und wird dabei aufgenommen. Fenster vorne lassen.")); } catch {}
+    try { await playOuttakesReel({ save: true, reel }); } finally { outtakesCache = null; updateOuttakesBtn(); }
+    return;
+  }
+  const job = { stop: false, pct: 0, text: tt("Preparing …", "Vorbereiten …") };
+  s86.job = job; s86ZahlZeigen(); s86JobStand(null, 1);
+  const t0 = performance.now();
+  try {
+    const erg = await s24OuttakesBauen(reel, (i, n) => {
+      s86JobStand(tt("Cutting outtake ", "Schneide Outtake ") + Math.min(n, i + 1) + "/" + n + " …", n ? Math.round(((i + 1) / n) * 92) : 50);
+    }, () => job.stop);
+    s86JobStand(tt("Saving …", "Speichern …"), 98);
+    const name = stamm + "." + erg.endung;
+    const wie = await saveBlob(erg.blob, name);
+    console.log("[86] Outtakes-Video", reel.length, "Clips in", Math.round(performance.now() - t0), "ms,", (erg.blob.size / 1048576).toFixed(1), "MB");
+    s86.job = null; s86Zeichnen();
+    if (wie === "abort") s86Melden(tt("Save cancelled.", "Speichern abgebrochen."));
+    else { s86Melden("✅ " + tt("Saved: ", "Gespeichert: ") + name + " (" + (erg.blob.size / 1048576).toFixed(1).replace(".", ",") + " MB)"); try { SFX.done(); } catch {} }
+  } catch (e) {
+    s86.job = null; s86Zeichnen();
+    if (e && e.s24abbruch) s86Melden(tt("Cancelled.", "Abgebrochen."));
+    else {
+      console.warn("[86] Outtakes-Video:", e);
+      s86Melden(tt("⚠ The video could not be cut. Audio files (ZIP) always work.", "⚠ Das Video ließ sich nicht schneiden. Tondateien (ZIP) gehen immer."), true);
+    }
+  }
+}
+// ── Nur Tondateien (ZIP) — die Aufnahmen 1:1, ohne Neukodieren ──
+function s86Endung(u8) {
+  const s = (a, b) => String.fromCharCode.apply(null, u8.subarray(a, b));
+  try {
+    if (u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3) return "webm";
+    if (s(0, 4) === "OggS") return "ogg";
+    if (s(0, 4) === "RIFF") return "wav";
+    if (s(4, 8) === "ftyp") return "m4a";
+    if (s(0, 3) === "ID3" || (u8[0] === 0xff && (u8[1] & 0xe0) === 0xe0)) return "mp3";
+  } catch {}
+  return "webm";
+}
+function s86DateiName(t) { return String(t || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 60) || "?"; }
+async function s86Zip(sel) {
+  if (s86.job) return;
+  s86Melden("");
+  try {
+    const dateien = [], namen = new Set(), liste = [];
+    for (const e of sel) {
+      const b = e.o.buf;
+      const u8 = b instanceof ArrayBuffer ? new Uint8Array(b) : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(await toArrayBuffer(b));
+      const info = zipZeilenInfo(e.o.lineIdx);
+      const zeile = String(e.o.lineIdx + 1).padStart(3, "0");
+      let name = tt("Line ", "Zeile ") + zeile + " - " + (info.rolle ? s86DateiName(info.rolle) + " - " : "") + s86DateiName(e.o.name) + " - " + tt("attempt ", "Versuch ") + e.nr;
+      let n = name, z = 2;
+      while (namen.has(n)) n = name + " (" + (z++) + ")";
+      namen.add(n);
+      dateien.push({ name: n + "." + s86Endung(u8), daten: u8 });
+      liste.push(n + ": „" + String(info.text || e.o.text || "").replace(/\s+/g, " ") + "“");
+    }
+    dateien.push({ name: tt("List.txt", "Liste.txt"), daten: new TextEncoder().encode(liste.join("\r\n") + "\r\n") });
+    const blob = zipBauen(dateien);
+    const name = s86DateiStamm(sel) + ".zip";
+    const wie = await saveBlob(blob, name);
+    if (wie === "abort") s86Melden(tt("Save cancelled.", "Speichern abgebrochen."));
+    else { s86Melden("✅ " + tt("Saved: ", "Gespeichert: ") + name + " (" + sel.length + tt(" files)", " Dateien)")); try { SFX.done(); } catch {} }
+  } catch (e) {
+    console.warn("[86] ZIP:", e);
+    s86Melden(tt("⚠ ZIP failed — try fewer outtakes.", "⚠ ZIP ging nicht — weniger Outtakes auswählen."), true);
+  }
+}
