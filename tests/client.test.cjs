@@ -1139,6 +1139,24 @@ test('2.2 script column shows the lines around the current one and own lines jum
   assert.equal(w.klick(1), 0, 'clicking an own line jumps there');
 });
 
+test('patch 87 script column: the line right before and after never disappear, also when redoing one line', t => {
+  const w = app(t, `scene = { id: 's', title: 'T', roles: [{ id: 0, name: 'Sae' }, { id: 1, name: 'Rin' }],
+      lines: [{ t: 0, end: 1, chars: [0], who: 'Sae', text: 'eins' }, { t: 1, end: 2, chars: [1], who: 'Rin', text: 'zwei' },
+              { t: 2, end: 3, chars: [1], who: 'Rin', text: 'drei' }, { t: 3, end: 4, chars: [0], who: 'Sae', text: 'vier' }] };
+    myLines = [1, 2].map(i => ({ ...scene.lines[i], idx: i })); curLine = 1;
+    window.skript = r => { redoMode = r; s2Skript(myLines[curLine]); return { vor: document.getElementById('s2-ctx-vor').textContent, nach: document.getElementById('s2-ctx-nach').textContent,
+      klickbar: [...document.querySelectorAll('#scr-booth [data-s2-zeile]')].map(e => e.dataset.s2Zeile).join(',') }; };`);
+  const nachbessern = w.skript(2);
+  assert.match(nachbessern.vor, /Rin.*zwei/, 'when redoing a single line the cue before it is shown');
+  assert.match(nachbessern.nach, /Sae.*vier/, 'and the line after it');
+  assert.equal(nachbessern.klickbar, '', 'while redoing, context lines are not offered as jump buttons');
+  assert.equal(w.skript(null).klickbar, '1', 'normal recording: own lines stay clickable');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /\.s2-eng\d+\s+\.s2-ctx-(vor|nach)\{display:none\}/, 'no squeeze step hides the line right before or after');
+  assert.match(html, /\.lineplate\.s2-eng4\{contain:none;flex:1 0 auto;overflow:visible\}/, 'last step lets the column grow instead');
+  assert.match(html, /@media \(min-width:701px\) and \(max-width:1179px\)\{\s*#scr-booth \.s2-ctx\{display:flex/, 'medium windows (one column) show the context too');
+});
+
 // ── 2.3: Tempo ─────────────────────────────────────────────────────────
 const S23_HILFE = `scene = { id: 's', title: 'T', roles: [{ id: 0, name: 'A', effect: 'none' }, { id: 1, name: 'B', effect: 'none' }],
     lines: [{ t: 0, end: 1, chars: [0], text: 'a' }, { t: 2, end: 3, chars: [1], text: 'b' }] };

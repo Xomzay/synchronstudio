@@ -5,7 +5,7 @@
    Modus B: Realtime (eigene Videos ohne Timings)
    ═══════════════════════════════════════════════════════════════ */
 
-const APP_VERSION = "10.5.0";
+const APP_VERSION = "10.5.1";
 
 // Letzte Fehler & Warnungen für „🐞 Problem melden“ mitschreiben — bleibt nur im Speicher
 // dieses Browsers, verschickt wird nichts automatisch.
@@ -891,6 +891,13 @@ document.body.insertAdjacentHTML("beforeend",
    </div>`);
 
 const PATCH_NOTES = [
+  { v: "10.5.1", items: [
+    "📜 Kabine: Die Zeile davor und danach steht jetzt auf jedem Bildschirm rechts neben dem Bild. Vorher verschwanden sie bei Laptops und Full HD mit Skalierung, dann stand nur die eigene Zeile im grauen Kasten.",
+    "📜 Auch beim Nachbessern einer einzelnen Zeile und in mittelbreiten Fenstern siehst du jetzt, was davor und danach gesagt wird."
+  ], itemsEn: [
+    "📜 Booth: the line before and after now shows next to the picture on every screen. Before, they vanished on laptops and scaled Full HD screens, leaving only your own line in a grey box.",
+    "📜 Also when redoing a single line and in medium-width windows you now see what is said before and after."
+  ] },
   { v: "10.5.0", items: [
     "🎬 Outtakes neu: Ein Fenster mit ALLEN Versuchen, geordnet nach Zeile oder Person. Jeden Versuch mit ▶ einzeln anhören, anhaken was du willst, Personen ein- und ausblenden.",
     "⬇ Gespeichert wird nur deine Auswahl — als Video (schnell geschnitten, nicht mehr in Echtzeit) oder als Tondateien im ZIP mit Liste, wer was gesagt hat.",
@@ -21396,8 +21403,11 @@ function s2SprecherName(x) {
 function s2SkriptZeile(x, i, abstand) {
   const meine = myLines.some(m => m.idx === i);
   const text = scene && scene.blind && meine ? tt("(improvise)", "(improvisieren)") : (linePrimaryText(x) || "");
-  const cls = "s2-ctx-zeile" + (meine ? " s2-ctx-meine" : "") + (abstand > 1 ? " s2-ctx-weit" : "");
-  const attr = meine ? ` data-s2-zeile="${i}" role="button" tabindex="0" title="${esc(tt("Go to this line", "Zu dieser Zeile"))}"` : "";
+  // Fork-Patch 87: beim Nachbessern einer einzelnen Zeile (redoMode) steht der Kontext auch da,
+  // springen geht dort aber nicht — also auch nicht als Knopf anbieten
+  const springbar = meine && redoMode === null;
+  const cls = "s2-ctx-zeile" + (springbar ? " s2-ctx-meine" : "") + (abstand > 1 ? " s2-ctx-weit" : "");
+  const attr = springbar ? ` data-s2-zeile="${i}" role="button" tabindex="0" title="${esc(tt("Go to this line", "Zu dieser Zeile"))}"` : "";
   return `<div class="${cls}"${attr}><span class="s2-ctx-wer">${esc(s2SprecherName(x))}${meine ? " · " + esc(tt("you", "du")) : ""}</span><span class="s2-ctx-text">${esc(text)}</span></div>`;
 }
 function s2Skript(l) {
@@ -21406,12 +21416,11 @@ function s2Skript(l) {
   const vor = $("s2-ctx-vor"), nach = $("s2-ctx-nach");
   if (!vor || !nach) return;
   let hv = "", hn = "";
-  if (redoMode === null) {
-    for (let k = 2; k >= 1; k--) { const i = l.idx - k; if (scene.lines[i]) hv += s2SkriptZeile(scene.lines[i], i, k); }
-    for (let k = 1; k <= 2; k++) { const i = l.idx + k; if (scene.lines[i]) hn += s2SkriptZeile(scene.lines[i], i, k); }
-    if (!scene.lines[l.idx - 1]) hv = `<div class="s2-ctx-rand">${esc(tt("Start of the scene", "Anfang der Szene"))}</div>`;
-    if (!scene.lines[l.idx + 1]) hn = `<div class="s2-ctx-rand">${esc(tt("End of the scene", "Ende der Szene"))}</div>`;
-  }
+  // Fork-Patch 87: auch beim Nachbessern einer einzelnen Zeile — gerade da braucht man den Einsatz
+  for (let k = 2; k >= 1; k--) { const i = l.idx - k; if (scene.lines[i]) hv += s2SkriptZeile(scene.lines[i], i, k); }
+  for (let k = 1; k <= 2; k++) { const i = l.idx + k; if (scene.lines[i]) hn += s2SkriptZeile(scene.lines[i], i, k); }
+  if (!scene.lines[l.idx - 1]) hv = `<div class="s2-ctx-rand">${esc(tt("Start of the scene", "Anfang der Szene"))}</div>`;
+  if (!scene.lines[l.idx + 1]) hn = `<div class="s2-ctx-rand">${esc(tt("End of the scene", "Ende der Szene"))}</div>`;
   if (vor.dataset.html !== hv) { vor.dataset.html = hv; vor.innerHTML = hv; }
   if (nach.dataset.html !== hn) { nach.dataset.html = hn; nach.innerHTML = hn; }
   const jetzt = lp.querySelector(".s2-jetzt");
@@ -21424,6 +21433,12 @@ function s2Skript(l) {
  * Inhalt nicht, fallen nacheinander die entfernten Zeilen, die Zeilen danach, die Zeilen
  * davor weg — zuletzt wird der eigene Text kleiner. Nie wird eine Zeile halb abgeschnitten.
  */
+/* Fork-Patch 87: Vorher blendeten Stufe 2 und 3 die Zeile danach und davor ganz aus, sobald
+   die Spalte niedriger war als ihr Inhalt. Die Spalte ist so hoch wie das Bild, und das ist auf
+   40 % der Fensterhoehe begrenzt — auf jedem Bildschirm unter etwa 950 px Fensterhoehe (Laptop,
+   Full HD mit 125 % Skalierung) stand rechts nur noch die eigene Zeile im grauen Kasten.
+   Jetzt: 1) die weiteren Zeilen weg, 2) Kontext einzeilig und enger, 3) eigene Zeile kleiner,
+   4) die Spalte darf hoeher werden als das Bild. Die Zeile direkt davor und danach bleibt immer. */
 function s2SkriptPassen() {
   const lp = document.querySelector("#scr-booth .lineplate");
   if (!lp || !lp.dataset.s2skript) return;

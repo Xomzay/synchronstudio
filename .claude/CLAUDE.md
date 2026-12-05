@@ -1,6 +1,6 @@
 # Synchronstudio — eigener Fork
 
-Stand: 05.12.2026 (Version 10.5.0 „Synchronstudio 2.4“, Fork-Patch 86). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
+Stand: 05.12.2026 (Version 10.5.1 „Synchronstudio 2.4“, Fork-Patch 87). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
 
 ## Was das ist
 
@@ -681,6 +681,13 @@ Patch 1–4 sind dem Entwickler gemeldet, 5–21 noch nicht. Übernimmt er einen
     - **Prüfen:** drei Tests „patch 86 …“ (Dubletten/eigener Take/Dateiendung/Auswahl für alle; kein Vorschnitt nach der Premiere; Fenster: Gruppen, Häkchen, Person ausblenden, ZIP nur mit Auswahl, Sortierung, Escape). `npm test` 121/121.
     - **Echter Chrome** (`harness/picker.js`, `harness/watch.js`, Server mit Range-Unterstützung): 8 Outtakes je dreifach eingespielt → 8 in der Liste; 6 ausgewählt → MP4 19,3 s in ~6 s, Kontaktbogen mit bewegten Bildern; ZIP mit 6 Dateien + Liste; Anschauen von 2 ausgewählten → genau 2 Clips, 0 MediaRecorder, kein Cache; 400 px breit geprüft.
 
+87. **Kabine: Zeile davor und danach auf jedem Bildschirm** (05.12.2026, Version 10.5.1). Wortgetreu: „man hat rechts, wenn man aufnimmt in der Kabine, seine Line stehen und man sieht auch immer so die Line davor und danach … bei meinem Kumpel aber, der sieht nur seine Line. Bei dem ist das da rechts einfach grau“.
+    - **Ursache:** Die Skript-Spalte (2.2, `s2Skript`/`s2SkriptPassen`) ist per `contain:size` so hoch wie die linke Spalte, und das Bild ist auf `min(40vh,480px)` begrenzt. Passte der Inhalt nicht, blendeten die Stufen `s2-eng2`/`s2-eng3` die Zeile danach und davor komplett aus. Gemessen (`harness/kontext.js`, Part 3): 2560×1270 → 2/2, 1920×1080 → 1/1, aber 1536×730, 1440×780, 1366×650, 1280×640 → 0/0. Der Besitzer hat 1440p, sein Kumpel offenbar ein kleineres oder skaliertes Fenster.
+    - **Jetzt** (`index.html`, Block hinter `.s2-ctx-rand`): `s2-eng1` blendet nur die weiteren Zeilen (±2) aus, `s2-eng2` macht den Kontext einzeilig und enger, `s2-eng3` verkleinert die eigene Zeile, `s2-eng4` hebt `contain:size` auf (`flex:1 0 auto`) — die Spalte darf höher werden als das Bild (bei 1536×730 rund 30 px). Die Zeile direkt davor und danach wird nie ausgeblendet. `s2SkriptPassen()` selbst ist unverändert (nur Kommentar).
+    - **Mittelbreite Fenster** 701–1179 px (eine Spalte, Text unter dem Bild): je eine Zeile davor und danach, einzeilig mit Rollenname. Handy (≤700 px) unverändert ohne Kontext.
+    - **Nachbessern einer Zeile** (`redoMode`): Kontext steht jetzt auch da; die eigenen Zeilen sind dort keine Sprungknöpfe (`springbar = meine && redoMode === null`), der Klick-Handler hat ohnehin nichts getan.
+    - **Prüfen:** Test „patch 87 …“ (Kontext beim Nachbessern, nicht klickbar; keine Stufe blendet davor/danach aus; Regel für 701–1179 da). Gegenprobe mit 10.5.0 rot. `npm test` 122/122. Echter Chrome bei 9 Fenstergrößen: überall mindestens 1 davor und 1 danach, 2560×1270 und 1920×1080 unverändert.
+
 ## Karte von `client.js` (vollständige Durchsicht, 19.10.2026)
 
 Maße: 17.303 Zeilen, 932 KB, 635 Funktionen auf oberster Ebene, 289 globale `let`. Eine Datei, kein Modulsystem, alles im gleichen Sichtbarkeitsbereich — jede neue Variable auf oberster Ebene ist damit global.
@@ -750,7 +757,7 @@ Zeilen dürfen mehrere Rollen in `chars` haben: Das sind gemeinsame Zeilen, beid
 
 ```
 npm ci --ignore-scripts --no-audit --no-fund
-npm test                                   # 121 Tests, müssen alle bestehen
+npm test                                   # 122 Tests, müssen alle bestehen
 node tools/sync-scene-index.cjs --check    # Index muss exakt passen, sonst veröffentlicht die Automatik nicht
 node --check client.js
 ```
