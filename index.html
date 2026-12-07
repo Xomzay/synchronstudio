@@ -1006,6 +1006,18 @@
   .prof-lbl{font-family:var(--font-mono);font-size:.62rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-top:3px}
   .prof-sub{font-size:.75rem;color:var(--muted);margin-top:2px}
   .prof-fav{margin:14px 0 12px;padding:10px 12px;border:1px dashed rgba(240,168,48,.45);border-radius:9px;line-height:1.45}
+  /* Fork-Patch 89: Name & Bild im Profil aendern, Hinweise in der Lobby */
+  .s89-edit{margin:0 0 14px;padding:10px 12px;border:1px solid rgba(255,255,255,.08);border-radius:9px;background:rgba(255,255,255,.02)}
+  .s89-edit-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
+  .s89-edit-row input{flex:1 1 160px;min-width:0;margin:0}
+  .s89-edit-row button{margin:0;padding:7px 12px}
+  .s89-edit-info{margin:6px 0 0;min-height:0}
+  .s89-edit-info:empty{display:none}
+  .prof-grid .s89-zeit{grid-column:1/-1}
+  .s89-hinweis{margin-top:10px;display:grid;gap:6px}
+  .s89-hinweis[hidden]{display:none!important}
+  .s89-hinweis p{margin:0;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:.84rem;color:var(--muted);line-height:1.4}
+  .s89-hinweis button{margin:0;padding:5px 11px;font-size:.8rem}
   #profile-body > button{margin:0 0 14px}
   /* Erfolge */
   .ss-modal .card.ach-card{max-width:540px;width:100%;max-height:88vh;display:flex;flex-direction:column}
@@ -3202,10 +3214,10 @@ body:not(.s24-debug) #host-scene > div:last-child:has(#btn-check-scenes){display
       <button class="primary" id="btn-ach-close" data-i18n="ach.close">Close</button>
     </div>
   </div>
-  <script src="i18n.js?v=10.6.0"></script>
-  <script src="fix-webm-duration.js?v=10.6.0"></script>
-  <script src="reliability.js?v=10.6.0"></script>
-  <script src="client.js?v=10.6.0"></script>
+  <script src="i18n.js?v=10.7.0"></script>
+  <script src="fix-webm-duration.js?v=10.7.0"></script>
+  <script src="reliability.js?v=10.7.0"></script>
+  <script src="client.js?v=10.7.0"></script>
   <!-- Besucherzähler (GoatCounter) — Stats: https://synchronstudio.goatcounter.com -->
   <script data-goatcounter="https://synchronstudio.goatcounter.com/count"
           async src="https://gc.zgo.at/count.js"></script>

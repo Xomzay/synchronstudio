@@ -6,12 +6,12 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 const root = path.join(__dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function app(t, exports = '') {
+function app(t, exports = '', url = 'https://synchron-studio.github.io/synchronstudio/') {
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', error => errors.push(error.message));
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), {
-    url: 'https://synchron-studio.github.io/synchronstudio/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole
+    url, runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole
   });
   const w = dom.window;
   t.after(() => { w.close(); assert.deepEqual(errors, [], 'no uncaught client startup errors'); });
@@ -2182,4 +2182,131 @@ test('patch 88 the repo folder is refused as ZIP folder, any other folder is kep
   assert.equal(w.ev(`s88.handle && s88.handle.name`), 'Sicherungen');
   assert.equal(w.ev(`zipSicherungsName('Part 1 Demon Slayer', new Map([['Akaza', { gesamt: 2, drin: 2 }], ['Tanjiro', { gesamt: 30, drin: 12 }]]), new Date(2026, 10, 29, 18, 30))`),
     'Synchro Sicherung - Part 1 Demon Slayer - Akaza komplett, Tanjiro 12 von 30 - 2026-11-29 18-30.zip', 'download name unchanged');
+});
+
+// ── Fork-Patch 89: Link → direkt in die Lobby, Name & Bild im Raum, Spielzeit ──
+const S89_LINK = 'https://synchron-studio.github.io/synchronstudio/?raum=12345';
+const S89_STUBS = `window.ev = c => eval(c);
+  window.beitritte = []; window.gesendet = [];
+  withPeerLib = run => { window.beitritte.push({ name: myName, code: $("in-code").value }); };
+  sendHost = m => { window.gesendet.push(m); };
+  window.aktiv = () => document.querySelector(".screen.active")?.id;`;
+const s89Warten = () => new Promise(r => setTimeout(r, 5));
+
+test('patch 89 an invite link joins right away with the saved name, no mic, picture or start screen in between', async t => {
+  const w = app(t, `localStorage.setItem("ss_name", "Jonas"); ${S89_STUBS}`, S89_LINK);
+  await s89Warten();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.beitritte)), [{ name: 'Jonas', code: '12345' }], 'joined exactly once, with the saved name');
+  assert.equal(w.ev('s89.autoName'), false);
+  assert.ok(w.ev('myAvatar && myAvatar.value'), 'a picture is set, the picker was skipped');
+  assert.notEqual(w.aktiv(), 'scr-mic', 'the mic screen is skipped');
+});
+
+test('patch 89 without a saved name the link uses a placeholder name, and the lobby says how to change it and the mic', async t => {
+  const w = app(t, S89_STUBS, S89_LINK);
+  await s89Warten();
+  assert.equal(w.beitritte.length, 1);
+  assert.match(w.beitritte[0].name, /^(Guest|Gast) \d{4}$/);
+  assert.equal(w.ev('s89.autoName'), true);
+  assert.ok(JSON.parse(w.localStorage.getItem('ss_avatar')).value, 'the random picture is kept for next time');
+  w.ev(`raumCode = "12345"; hostConn = { open: true }; show("scr-lobby"); renderPlayers();`);
+  const h = w.document.getElementById('s89-hinweis');
+  assert.ok(h && !h.hidden, 'hint below the player list');
+  assert.ok(h.querySelector('[data-s89="profil"]'), 'button to name & picture');
+  assert.ok(h.querySelector('[data-s89="mikro"]'), 'button to set up the mic');
+  h.querySelector('[data-s89="profil"]').click();
+  assert.equal(w.document.getElementById('profile-overlay').style.display, 'flex', 'opens the profile');
+  w.document.getElementById('s89-name').value = 'Jonas';
+  w.document.getElementById('s89-name-ok').click();
+  assert.equal(w.localStorage.getItem('ss_name'), 'Jonas');
+  const hello = w.gesendet.find(m => m.t === 'hello');
+  assert.ok(hello && hello.name === 'Jonas', 'the guest sends a new hello, the host takes it over');
+  w.ev('renderPlayers()');
+  assert.equal(h.querySelector('[data-s89="profil"]'), null, 'name hint gone once a name was chosen');
+  assert.ok(h.querySelector('[data-s89="mikro"]'), 'mic hint stays while the mic is off');
+});
+
+test('patch 89 without an invite link nothing joins by itself', async t => {
+  const w = app(t, `localStorage.setItem("ss_name", "Jonas"); ${S89_STUBS}`);
+  await s89Warten();
+  assert.equal(w.beitritte.length, 0);
+  assert.equal(w.aktiv(), 'scr-mic');
+});
+
+test('patch 89 the host renames himself in the profile and everybody gets the new name', async t => {
+  const w = app(t, S89_STUBS);
+  w.ev(`isHost = true; myId = "host1"; myKey = "k1"; logicalHostKey = "k1"; myName = "Alt"; raumCode = "12345";
+    players = [{ id: "host1", key: "k1", name: "Alt (Host)", avatar: null, role: null, ready: false, done: 0, total: 0 }];
+    window.gesendetAlle = 0; broadcastState = () => { window.gesendetAlle++; }; show("scr-lobby"); openProfile();`);
+  w.document.getElementById('s89-name').value = '  Jonas  ';
+  w.document.getElementById('s89-name-ok').click();
+  assert.equal(w.ev('stripHostTag(players[0].name)'), 'Jonas');
+  assert.ok(w.gesendetAlle > 0, 'state broadcast to the guests');
+  assert.equal(w.ev('myName'), 'Jonas');
+});
+
+test('patch 89 changing the picture from the lobby comes back to the lobby, not to the start screen', async t => {
+  const w = app(t, S89_STUBS);
+  w.ev(`myName = "Jonas"; raumCode = "12345"; hostConn = { open: true }; show("scr-lobby"); openProfile();`);
+  w.document.getElementById('s89-bild').click();
+  assert.equal(w.aktiv(), 'scr-avatar');
+  assert.equal(w.document.getElementById('profile-overlay').style.display, 'none');
+  w.document.getElementById('btn-avatar-done').click();
+  assert.equal(w.aktiv(), 'scr-lobby', 'back in the room');
+  assert.ok(w.gesendet.some(m => m.t === 'hello'), 'new picture sent to the host');
+  // mitten in der Runde nicht: das wuerde einen aus der Kabine holen
+  w.ev(`show("scr-booth"); openProfile();`);
+  w.document.getElementById('s89-bild').click();
+  assert.equal(w.aktiv(), 'scr-booth');
+  assert.match(w.document.getElementById('s89-edit-info').textContent, /lobby|Lobby/);
+  // ohne Raum wie bisher: „Weiter" fuehrt zur Startseite
+  w.ev(`s89.zurueck = null; raumCode = null; hostConn = null; show("scr-avatar");`);
+  w.document.getElementById('btn-avatar-done').click();
+  assert.equal(w.aktiv(), 'scr-start');
+});
+
+test('patch 89 playtime only counts in a room, pauses when nobody is there, and is capped per tick', async t => {
+  const w = app(t, S89_STUBS);
+  const tick = (ms, zusatz = '') => w.ev(`${zusatz} s89.letzterTick = Date.now() - ${ms}; s89Tick(); achData.stats.spielSek`);
+  w.ev('achData.stats.spielSek = 0; achData.stats.spielSeit = null;');
+  assert.equal(tick(30000), 0, 'start screen does not count');
+  w.ev(`raumCode = "12345"; hostConn = { open: true }; show("scr-lobby"); s89.aktiv = Date.now();`);
+  assert.ok(Math.abs(tick(30000) - 30) < 1, '30 s in the lobby count');
+  assert.ok(w.ev('achData.stats.spielSeit'), 'start of the measurement is noted');
+  assert.ok(Math.abs(tick(10 * 60000) - 90) < 1, 'a long gap (sleeping PC) counts at most 60 s');
+  Object.defineProperty(w.document, 'visibilityState', { value: 'hidden', configurable: true });
+  assert.ok(Math.abs(tick(30000, 's89.aktiv = Date.now() - 6 * 60000;') - 90) < 1, 'tab in the background and nobody there → paused');
+  Object.defineProperty(w.document, 'visibilityState', { value: 'visible', configurable: true });
+  assert.ok(Math.abs(tick(30000) - 120) < 1, 'tab visible again (within 30 min) → counts');
+  assert.ok(Math.abs(JSON.parse(w.localStorage.getItem('ss_achievements')).stats.spielSek - 120) < 1, 'saved');
+  w.ev('hostConn = null;');
+  assert.ok(Math.abs(tick(30000) - 120) < 1, 'connection gone → not counted');
+});
+
+test('patch 89 earlier playtime is estimated once from the saved takes and shown in the profile', async t => {
+  const w = app(t, S89_STUBS);
+  const t0 = Date.now() - 3 * 24 * 3600 * 1000, min = 60000;
+  const store = new Map([
+    ['a|0', { raum: 'szene', idx: 0, wert: 'x', zeit: t0 }],
+    ['a|1', { raum: 'szene', idx: 1, wert: 'x', zeit: t0 + 5 * min }],
+    ['a|2', { raum: 'szene', idx: 2, wert: 'SKIP', zeit: t0 + 15 * min }],
+    ['b|0', { raum: 'localpack:x', idx: 0, wert: 'x', zeit: t0 + 120 * min }],
+    ['b|1', { raum: 'localpack:x', idx: 1, wert: 'x', zeit: t0 + 130 * min }],
+    ['m|0', { raum: 'szene~mit', idx: 0, wert: 'x', zeit: t0 + 60 * min }],
+    ['z', { raum: 'szene', zeit: t0 + 61 * min, benutzt: true }],
+    ['p', { raum: '__probe__', idx: 0, wert: 'SKIP', zeit: t0 + 62 * min }],
+  ]);
+  fakeIdb(w, new Map([['ss-takes', new Map([['takes', store]])]]));
+  w.ev('achData.stats.spielSek = 3 * 3600; achData.stats.spielSeit = null; achData.stats.vorherSek = null;');
+  assert.equal(await w.ev('s89VorherSchaetzen()'), true);
+  assert.equal(w.ev('achData.stats.vorherSek'), (15 + 2 + 10 + 2) * 60, 'two sessions: 15 + 10 min, plus 2 min each; teammates, markers and probes ignored');
+  assert.ok(w.ev('achData.stats.vorherVon'));
+  assert.equal(await w.ev('s89VorherSchaetzen()'), false, 'only once');
+  w.ev('openProfile()');
+  const kachel = w.document.querySelector('.prof-tile.s89-zeit');
+  assert.ok(kachel, 'playtime tile');
+  assert.match(kachel.textContent, /3[.,]5 h/, 'total in hours');
+  assert.match(kachel.textContent, /(at least|mind\.) 29 min/);
+  assert.equal(w.ev('s89Zeit(59 * 60)'), '59 min');
+  assert.equal(w.ev('s89Zeit(12 * 3600 + 1800)'), '13 h');
 });

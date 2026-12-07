@@ -5,7 +5,7 @@
    Modus B: Realtime (eigene Videos ohne Timings)
    ═══════════════════════════════════════════════════════════════ */
 
-const APP_VERSION = "10.6.0";
+const APP_VERSION = "10.7.0";
 
 // Letzte Fehler & Warnungen für „🐞 Problem melden“ mitschreiben — bleibt nur im Speicher
 // dieses Browsers, verschickt wird nichts automatisch.
@@ -891,6 +891,17 @@ document.body.insertAdjacentHTML("beforeend",
    </div>`);
 
 const PATCH_NOTES = [
+  { v: "10.7.0", items: [
+    "🔗 Mit dem Einladungs-Link bist du direkt in der Lobby. Kein Mikro-Bildschirm, keine Bild-Auswahl, kein extra „Beitreten“ mehr. Wer noch keinen Namen hat, heißt erst mal „Gast 1234“.",
+    "✏️ Name und Bild änderst du jetzt unter 👤 Mein Profil, auch mitten im Raum. Die anderen sehen es sofort.",
+    "🎤 Das Mikro fragt der Browser bei der ersten Aufnahme, oder du richtest es in der Lobby über „🎚 Jetzt einrichten“ ein.",
+    "⏱ Neu im Profil: deine Spielzeit. Sie wird ab jetzt gemessen, solange du in einem Raum bist. Die Zeit davor wird aus deinen gespeicherten Aufnahmen geschätzt."
+  ], itemsEn: [
+    "🔗 The invite link now takes you straight to the lobby. No mic screen, no picture picker, no extra “Join”. Without a saved name you’re “Guest 1234” for now.",
+    "✏️ Change your name and picture under 👤 My profile, even inside a room. The others see it right away.",
+    "🎤 Your browser asks for the mic when you record the first line, or set it up in the lobby with “🎚 Set up now”.",
+    "⏱ New in your profile: your playtime. It is measured from now on while you are in a room. Time before that is estimated from your saved takes."
+  ] },
   { v: "10.6.0", items: [
     "📁 ZIP-Sicherungen landen auf Wunsch direkt in einem Ordner, mit einem Unterordner pro Szene. In der Kabine neben „ZIP laden“ einmal „ZIPs in einen Ordner speichern …“ wählen (Chrome und Edge).",
     "📦 Der Dateiname fängt mit Datum und Uhrzeit an und sagt, was drin ist. Die bisher neueste Sicherung der Szene rutscht automatisch nach „ältere Stände“, oben liegt immer dein aktueller Stand.",
@@ -4170,7 +4181,10 @@ $("btn-mic-done").onclick = () => {
   else show(micReturnScreen);
   SFX.ok();
 };
-$("btn-avatar-done").onclick = () => { show("scr-start"); SFX.ok(); };
+$("btn-avatar-done").onclick = () => {
+  try { if (s89AvatarFertig()) return; } catch {}   // Fork-Patch 89: aus dem Raum geoeffnet → zurueck in den Raum
+  show("scr-start"); SFX.ok();
+};
 $("btn-mic-settings").onclick = () => {
   // Fork-Patch 73: Erst pruefen, DANN merken. Vorher wurde der Rueckweg zuerst auf
   // den aktuellen Bildschirm gesetzt und erst danach abgebrochen, wenn das schon der
@@ -5871,6 +5885,8 @@ if (invitedCode) whenReady(() => {
   };
   syncBanner();
   document.addEventListener("ss-langchange", syncBanner);
+  // Fork-Patch 89: mit dem Link direkt in die Lobby — Name, Bild und Mikro stellt man dort ein
+  setTimeout(() => { try { s89Schnellbeitritt(); } catch (e) { console.warn("[89] Direkt beitreten:", e); } }, 0);
 });
 
 function enterLobby(code) {
@@ -7349,6 +7365,12 @@ function achLoad() {
     sceneCounts: (st.sceneCounts && typeof st.sceneCounts === "object") ? st.sceneCounts : {},
     sceneTitles: (st.sceneTitles && typeof st.sceneTitles === "object") ? st.sceneTitles : {},
     since: typeof st.since === "string" ? st.since : new Date().toISOString().slice(0, 10),
+    // Fork-Patch 89: Spielzeit. spielSek = gemessen ab spielSeit; vorherSek = einmal aus den
+    // gespeicherten Takes geschaetzt (Zeit davor, mindestens), vorherVon = aeltester Take.
+    spielSek: Math.max(0, Number(st.spielSek) || 0),
+    spielSeit: typeof st.spielSeit === "string" ? st.spielSeit : null,
+    vorherSek: st.vorherSek == null ? null : Math.max(0, Number(st.vorherSek) || 0),
+    vorherVon: typeof st.vorherVon === "string" ? st.vorherVon : null,
   };
   return d;
 }
@@ -7567,7 +7589,9 @@ function renderProfile() {
   const since = (() => { try { return new Date(st.since + "T12:00:00").toLocaleDateString(getLang() === "de" ? "de-DE" : "en-GB"); } catch { return st.since; } })();
   box.innerHTML = `
     <div class="prof-head">${avatarHTML(me)}<div><div class="prof-name">${esc(me.name)}</div><div class="tag">${tt("Playing since ", "Dabei seit ")}${esc(since)}</div></div></div>
+    ${s89ProfilBearbeiten()}
     <div class="prof-grid">
+      ${s89SpielzeitKachel(tile)}
       ${tile("🎬", st.rounds, tt("Rounds played", "Runden gespielt"))}
       ${tile("🎙", st.takes, tt("Lines recorded", "Zeilen aufgenommen"))}
       ${tile("🗂", st.scenes.length, tt("Different scenes", "Verschiedene Szenen"))}
@@ -7582,6 +7606,7 @@ function renderProfile() {
     <button type="button" class="ghost" id="btn-prof-ach">🏅 ${tt("Achievements", "Erfolge")} · ${nAch}/${ACHIEVEMENTS.length}</button>`;
   const b = $("btn-prof-ach");
   if (b) b.onclick = () => { closeProfile(); openAchievements(); };
+  try { s89ProfilVerdrahten(); } catch {}   // Fork-Patch 89
 }
 function openProfile() {
   const o = $("profile-overlay");
@@ -9031,6 +9056,7 @@ function setHtmlIfChanged(el, html) {
   return true;
 }
 function renderPlayers() {
+  try { s89LobbyHinweise(); } catch {}   // Fork-Patch 89
   const me=players.find(p=>p.id===myId);if(me)me.micState=currentMicState();
   setHtmlIfChanged($("player-list"), players.map(playerCard).join(""));
   try { bereitKnopfZeigen(); } catch {}   // Fork-Patch 74
@@ -24148,3 +24174,222 @@ function s88Knoepfe(z, knopf, text) {
   z.appendChild(knopf(tt("back to downloads", "wieder Downloads"), s88Loesen));
 }
 try { s88Laden(); } catch {}
+
+// ═══════════════════════════════════════════════════════════════════
+// Fork-Patch 89: Mit dem Einladungs-Link direkt in die Lobby, Name & Bild im Raum aendern,
+// Spielzeit im Profil (07.12.2026, Version 10.7.0)
+// Wunsch: „wenn man über einen link betritt, dann will man doch direkt in der lobby sein …
+// da kann man dann halt alles einstellen" und „im profil die spielzeit in stunden".
+// Vorher: Link → Mikro-Bildschirm → Bild-Auswahl → Startseite → „Beitreten", jedes Mal.
+// Jetzt: Link → gespeicherter Name (oder „Gast 1234") → sofort beitreten. Das Mikro fragt
+// der Browser beim ersten Aufnehmen ohnehin (ensureMic), oder man richtet es ueber 🎚 ein.
+// Name und Bild aendert man unter 👤 Mein Profil — auch mitten im Raum: der Gast schickt
+// dafuer ein neues „hello", das der Host fuer bekannte Peers schon immer uebernimmt.
+// ═══════════════════════════════════════════════════════════════════
+const s89 = { versucht: false, autoName: false, zurueck: null, aktiv: Date.now(), letzterTick: Date.now(), schaetzt: null };
+const S89_DRAUSSEN = ["scr-mic", "scr-avatar", "scr-start"];
+const S89_PAUSE_VERSTECKT = 5 * 60 * 1000;    // Tab im Hintergrund: 5 min ohne Eingabe → Pause
+const S89_PAUSE_SICHTBAR = 30 * 60 * 1000;    // Tab offen, aber niemand da: nach 30 min → Pause
+const S89_SITZUNG_LUECKE = 20 * 60 * 1000;    // Schaetzung: mehr als 20 min zwischen zwei Takes = neue Sitzung
+
+function s89Schnellbeitritt() {
+  if (!invitedCode || s89.versucht) return;
+  s89.versucht = true;
+  if (raumCode && (isHost || hostConn)) return;          // schon in einem Raum
+  let name = "";
+  try { name = cleanName(localStorage.getItem("ss_name") || ""); } catch {}
+  if (!name) name = tt("Guest ", "Gast ") + (1000 + Math.floor(Math.random() * 9000));
+  s89.autoName = /^(Gast|Guest) \d{4}$/.test(name);      // auch ein frueher vergebener Platzhalter zaehlt als „noch nicht ausgesucht"
+  if (s89.autoName) name = name.replace(/^(Gast|Guest) /, tt("Guest ", "Gast "));   // Sprache gewechselt → passend
+  if (!myAvatar) {
+    myAvatar = { type: "emoji", value: AVATAR_EMOJIS[Math.floor(Math.random() * AVATAR_EMOJIS.length)] };
+    try { localStorage.setItem("ss_avatar", JSON.stringify(myAvatar)); } catch {}
+  }
+  const n = $("in-name"), c = $("in-code"), b = $("btn-join");
+  if (!n || !c || !b) return;
+  n.value = name; c.value = invitedCode;
+  try { cancelAnimationFrame(vizRAF); } catch {}
+  try { micWartenStop(); } catch {}
+  show("scr-start");
+  b.click();                                             // derselbe Weg wie von Hand: Name pruefen, speichern, beitreten
+}
+
+// ── Hinweise in der Lobby: vorlaeufiger Name, Mikro noch aus ──
+function s89LobbyHinweise() {
+  const liste = $("player-list");
+  if (!liste) return;
+  let el = $("s89-hinweis");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "s89-hinweis"; el.className = "s89-hinweis"; el.hidden = true;
+    liste.insertAdjacentElement("afterend", el);
+    el.addEventListener("click", e => {
+      const k = e.target.closest && e.target.closest("[data-s89]");
+      if (!k) return;
+      if (k.dataset.s89 === "profil") openProfile();
+      else if (k.dataset.s89 === "mikro") { try { $("btn-mic-settings").click(); } catch {} }
+    });
+  }
+  const teile = [];
+  if (s89.autoName && myName) teile.push(`<span>${esc(tt("You’re “" + myName + "” for now.", "Du heißt gerade „" + myName + "“."))}</span> <button type="button" class="ghost" data-s89="profil">${esc(tt("✏️ Name & picture", "✏️ Name & Bild"))}</button>`);
+  let mikroAn = false;
+  try { mikroAn = !!micStream && micStream.getAudioTracks().some(t => t.readyState === "live"); } catch {}
+  if (!mikroAn) teile.push(`<span>${esc(tt("🎤 Mic isn’t on yet — your browser asks when you record the first line.", "🎤 Mikro ist noch aus — der Browser fragt bei der ersten Aufnahme."))}</span> <button type="button" class="ghost" data-s89="mikro">${esc(tt("🎚 Set up now", "🎚 Jetzt einrichten"))}</button>`);
+  const html = teile.map(t => `<p>${t}</p>`).join("");
+  if (el._s89 !== html) { el._s89 = html; el.innerHTML = html; }
+  el.hidden = !html;
+}
+
+// ── Profil: Name und Bild aendern, auch im Raum ──
+function s89ProfilBearbeiten() {
+  try { return s89ProfilBearbeitenHtml(); } catch (e) { console.warn("[89] Profil:", e); return ""; }
+}
+function s89ProfilBearbeitenHtml() {
+  let name = myName || "";
+  if (!name) { try { name = localStorage.getItem("ss_name") || ""; } catch {} }
+  return `<div class="s89-edit"><label class="tag" for="s89-name">${esc(tt("Name", "Name"))}</label>
+    <div class="s89-edit-row"><input id="s89-name" type="text" maxlength="${NAME_MAX}" value="${esc(name)}" autocomplete="nickname">
+    <button type="button" class="ghost" id="s89-name-ok">${esc(tt("✓ Save", "✓ Übernehmen"))}</button>
+    <button type="button" class="ghost" id="s89-bild">${esc(tt("🎭 Change picture", "🎭 Bild ändern"))}</button></div>
+    <p class="tag s89-edit-info" id="s89-edit-info"></p></div>`;
+}
+function s89ProfilVerdrahten() {
+  const inp = $("s89-name"), ok = $("s89-name-ok"), bild = $("s89-bild");
+  const info = t => { const i = $("s89-edit-info"); if (i) i.textContent = t; };
+  const uebernehmen = () => {
+    const n = cleanName(inp && inp.value);
+    if (!n) { info(tt("Enter a name first 🙂", "Erst Namen eingeben 🙂")); return; }
+    if (n === myName) return;
+    myName = n; saveName(); s89.autoName = false;
+    s89ProfilSenden();
+    renderProfile();
+    info(tt("✅ Saved", "✅ Übernommen") + (s89ImRaum() ? tt(" — the others see it now.", " — die anderen sehen es jetzt.") : "."));
+    try { SFX.ok(); } catch {}
+  };
+  if (ok) ok.onclick = uebernehmen;
+  if (inp) inp.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); uebernehmen(); } };
+  if (bild) bild.onclick = () => {
+    const aktiv = document.querySelector(".screen.active")?.id || "scr-start";
+    // Mitten in der Runde wuerde die Bild-Auswahl einen aus Kabine oder Film holen
+    if (s89ImRaum() && aktiv !== "scr-lobby") { info(tt("You can change your picture in the lobby.", "Das Bild änderst du in der Lobby.")); return; }
+    s89.zurueck = aktiv;
+    closeProfile();
+    renderAvatarPicker();
+    show("scr-avatar");
+  };
+}
+/** „Weiter" in der Bild-Auswahl: kam man aus dem Profil, geht es dorthin zurueck, wo man war. */
+function s89AvatarFertig() {
+  const z = s89.zurueck;
+  s89.zurueck = null;
+  if (!z || z === "scr-avatar" || !$(z)) return false;
+  show(z);
+  s89.autoName = false;
+  s89ProfilSenden();
+  try { SFX.ok(); } catch {}
+  return true;
+}
+function s89ProfilSenden() {
+  try { const n = $("in-name"); if (n && myName) n.value = myName; } catch {}
+  try {
+    if (isHost) {
+      const ich = players.find(p => p.id === myId);
+      if (ich) {
+        ich.name = myName; ich.avatar = myAvatar; ich.accessory = myAccessory;
+        applyLogicalHostLabels();
+        broadcastState();
+        renderPlayers();
+      }
+    } else if (hostConn && hostConn.open && myName) {
+      sendHost({ t: "hello", name: stripHostTag(myName), avatar: myAvatar, accessory: myAccessory, key: myKey, micState: currentMicState() });
+    }
+  } catch (e) { console.warn("[89] Profil senden:", e); }
+}
+
+// ── Spielzeit: gemessen, solange man in einem Raum ist ──
+function s89ImRaum() {
+  const id = document.querySelector(".screen.active")?.id;
+  return !!id && !S89_DRAUSSEN.includes(id) && !!raumCode && (isHost || !!hostConn);
+}
+function s89Tick() {
+  const jetzt = Date.now();
+  const dt = Math.min(60000, Math.max(0, jetzt - s89.letzterTick));
+  s89.letzterTick = jetzt;
+  if (!dt || !s89ImRaum()) return;
+  try { if ([...document.querySelectorAll("video, audio")].some(m => !m.paused && !m.ended)) s89.aktiv = jetzt; } catch {}
+  const ruhe = jetzt - s89.aktiv;
+  if (ruhe > (document.visibilityState === "hidden" ? S89_PAUSE_VERSTECKT : S89_PAUSE_SICHTBAR)) return;
+  const st = achData.stats;
+  if (!st.spielSeit) st.spielSeit = new Date().toISOString().slice(0, 10);
+  st.spielSek = (st.spielSek || 0) + dt / 1000;
+  achSave();
+}
+for (const ev of ["pointerdown", "keydown", "touchstart"]) {
+  try { document.addEventListener(ev, () => { s89.aktiv = Date.now(); }, { passive: true, capture: true }); } catch {}
+}
+try { setInterval(s89Tick, 30000); } catch {}
+try { document.addEventListener("visibilitychange", s89Tick); window.addEventListener("pagehide", s89Tick); } catch {}
+
+/** Zeit vor der Messung, einmalig geschaetzt aus den gespeicherten Takes: Takes mit weniger als
+ *  20 min Abstand gehoeren zu einer Sitzung, je Sitzung erster bis letzter Take plus 2 min.
+ *  Nur die letzte Fassung jeder Zeile ist gespeichert — das ist also eine Untergrenze. */
+async function s89VorherSchaetzen() {
+  const st = achData.stats;
+  if (st.vorherSek != null) return false;
+  if (s89.schaetzt) return s89.schaetzt;
+  const grenze = st.spielSeit ? new Date(st.spielSeit + "T00:00:00").getTime() : Date.now();
+  s89.schaetzt = (async () => {
+    const zeiten = await takeTx("readonly", (store, fertig) => {
+      const out = [];
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const c = req.result;
+        if (!c) { fertig(out); return; }
+        const v = c.value;
+        if (v && typeof v.idx === "number" && v.wert != null && v.zeit > 0 && v.zeit < grenze && !/~mit$|^__probe__/.test(String(v.raum || "").split("|")[0])) out.push(v.zeit);
+        c.continue();
+      };
+      return out;
+    });
+    if (!Array.isArray(zeiten)) return false;              // Speicher nicht lesbar → beim naechsten Mal
+    zeiten.sort((a, b) => a - b);
+    let sek = 0, start = null, ende = null;
+    for (const z of zeiten) {
+      if (start == null) { start = ende = z; continue; }
+      if (z - ende <= S89_SITZUNG_LUECKE) { ende = z; continue; }
+      sek += (ende - start) / 1000 + 120;
+      start = ende = z;
+    }
+    if (start != null) sek += (ende - start) / 1000 + 120;
+    st.vorherSek = Math.round(sek);
+    st.vorherVon = zeiten.length ? new Date(zeiten[0]).toISOString().slice(0, 10) : null;
+    achSave();
+    return true;
+  })().finally(() => { s89.schaetzt = null; });
+  return s89.schaetzt;
+}
+function s89Zeit(sek) {
+  sek = Math.max(0, Number(sek) || 0);
+  if (sek < 3600) return Math.round(sek / 60) + " min";
+  const h = sek / 3600;
+  const txt = h < 10 ? h.toFixed(1) : String(Math.round(h));
+  return (getLang() === "de" ? txt.replace(".", ",") : txt) + " h";
+}
+function s89SpielzeitKachel(tile) {
+  try { return s89SpielzeitKachelHtml(tile); } catch (e) { console.warn("[89] Spielzeit:", e); return ""; }
+}
+function s89SpielzeitKachelHtml(tile) {
+  const st = achData.stats;
+  const gem = st.spielSek || 0, vor = st.vorherSek || 0;
+  const datum = d => { try { return new Date(d + "T12:00:00").toLocaleDateString(getLang() === "de" ? "de-DE" : "en-GB"); } catch { return d; } };
+  const teile = [s89Zeit(gem) + tt(" measured", " gemessen") + (st.spielSeit ? tt(" since ", " seit ") + datum(st.spielSeit) : "")];
+  if (st.vorherSek == null) teile.push(tt("earlier time is being estimated …", "Zeit davor wird geschätzt …"));
+  else if (vor > 0) teile.push(tt("before that at least ", "davor mind. ") + s89Zeit(vor) + tt(", estimated from saved takes", ", geschätzt aus gespeicherten Aufnahmen") + (st.vorherVon ? tt(" (from ", " (ab ") + datum(st.vorherVon) + ")" : ""));
+  setTimeout(() => {
+    s89VorherSchaetzen().then(neu => {
+      const o = $("profile-overlay");
+      if (neu && o && o.style.display !== "none") renderProfile();
+    }).catch(() => {});
+  }, 0);
+  return tile("⏱", s89Zeit(gem + vor), tt("Playtime", "Spielzeit"), esc(teile.join(" · "))).replace('class="prof-tile"', 'class="prof-tile s89-zeit"');
+}

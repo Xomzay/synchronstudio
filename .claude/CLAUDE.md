@@ -1,6 +1,6 @@
 # Synchronstudio — eigener Fork
 
-Stand: 07.12.2026 (Version 10.6.0 „Synchronstudio 2.4“, Fork-Patch 88). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
+Stand: 07.12.2026 (Version 10.7.0 „Synchronstudio 2.4“, Fork-Patch 89). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
 
 ## Was das ist
 
@@ -695,6 +695,14 @@ Patch 1–4 sind dem Entwickler gemeldet, 5–21 noch nicht. Übernimmt er einen
     - **Statuszeile:** „📦 Sicherung mit N Takes gespeichert in „<Ordner> › <Szene>“ … Datei: … 1 ältere Sicherung(en) liegen jetzt in „ältere Stände“.“
     - **Prüfen:** drei Tests „patch 88 …“ (Ordner + Verschieben + andere Dateien bleiben + zweiter Speicher in derselben Minute; ohne Freigabe/ohne Ordner/ohne API → Download; Repo-Ordner abgelehnt, Downloadname unverändert). Gegenprobe mit 10.5.1: 3 rot. `npm test` 125/125.
 
+89. **Einladungs-Link: direkt in die Lobby; Name & Bild im Raum ändern; Spielzeit im Profil** (07.12.2026, Version 10.7.0). Wortgetreu: „wenn man über einen link betritt, dann will man doch direkt in der lobby sien. aber nein man muss jede mal ein nuesp orfil und namen auswählen bzw bestätigen. kann man nicht mir dem link instant in der lobyb sein und da kann man dann halt alles einstellen. und kanbnst du machen das im profil die spielzeit in stunden und so angezeigt wird, falls das schoin gespeicehrt wurde auc hdie die man schon hat“.
+    - **Direkt beitreten** (Block „Fork-Patch 89“ am Ende von `client.js`, Präfix `s89`): Der `invitedCode`-Block ruft per `setTimeout(…, 0)` `s89Schnellbeitritt()`: Name = gespeichertes `ss_name`, sonst „Gast 1234“/„Guest 1234“ (`s89.autoName`; ein früher vergebener Platzhalter zählt auch als nicht ausgesucht und bekommt die passende Sprache). Ohne Bild ein zufälliges `AVATAR_EMOJIS` (gespeichert). Dann `in-name`/`in-code` füllen, `show("scr-start")`, `$("btn-join").click()` — exakt der Weg von Hand. Schlägt der Beitritt fehl, steht man auf der Startseite mit Fehlermeldung, Name schon drin. Mikro-Bildschirm wird übersprungen: `ensureMic()` holt das Mikro vor der ersten Aufnahme.
+    - **Lobby-Hinweis** (`s89LobbyHinweise()`, erster Aufruf in `renderPlayers()`): `#s89-hinweis` unter `#player-list`. „Du heißt gerade „Gast 1234“. [✏️ Name & Bild]“ (nur bei Platzhalter) und „🎤 Mikro ist noch aus — der Browser fragt bei der ersten Aufnahme. [🎚 Jetzt einrichten]“ (solange kein lebender Mikro-Track; Knopf klickt `btn-mic-settings`, der Rückweg führt per `micReturnScreen` in die Lobby).
+    - **Profil:** `renderProfile()` hat oben `s89ProfilBearbeiten()` (Namensfeld + „✓ Übernehmen“ + „🎭 Bild ändern“, verdrahtet in `s89ProfilVerdrahten()`). Name: `cleanName` → `myName` → `saveName` → `s89ProfilSenden()`. Gast schickt erneut `hello` (Host übernimmt Name/Bild/Accessoire für einen bekannten Peer schon immer, Zweig `samePeer`), Host ändert seinen `players`-Eintrag + `applyLogicalHostLabels`/`broadcastState`/`renderPlayers`. Bild: nur in der Lobby oder außerhalb eines Raums (in Kabine/Film sonst rausgerissen → Hinweis); `s89.zurueck` merkt den Bildschirm, `btn-avatar-done` fragt zuerst `s89AvatarFertig()` → zurück dorthin + `hello`. Ohne Raum wie bisher zur Startseite.
+    - **Spielzeit:** neue Felder in `achLoad().stats`: `spielSek`, `spielSeit` (Datum), `vorherSek`, `vorherVon`. `s89Tick()` alle 30 s (+ `visibilitychange`/`pagehide`): zählt nur in einem Raum (`raumCode` und Host oder `hostConn`, nicht auf Mikro/Bild/Start), höchstens 60 s pro Tick (schlafender PC), Pause bei Tab im Hintergrund nach 5 min ohne Eingabe, bei offenem Tab nach 30 min (Eingabe oder laufendes Video/Audio zählt als aktiv). Pro Gerät (localStorage, wie alle Profilwerte).
+    - **Zeit davor** (`s89VorherSchaetzen()`, einmal, beim ersten Öffnen des Profils): Cursor über den Take-Speicher, nur eigene Takes (`idx` Zahl, `wert` da, nicht `~mit`, nicht `__probe__`, keine Benutzt-Marker), nur vor Messbeginn. Takes mit ≤ 20 min Abstand = eine Sitzung, je Sitzung Spanne + 2 min. Untergrenze — es liegt nur die letzte Fassung jeder Zeile, 30 Tage bzw. 1 Jahr bei Packs. Kachel `s89SpielzeitKachel()` (volle Breite, `.s89-zeit`): Summe in „X min“ bzw. „2,3 h“ (ab 10 h ganze Stunden), darunter „… gemessen seit … · davor mind. … , geschätzt aus gespeicherten Aufnahmen (ab …)“.
+    - **Prüfen:** sieben Tests „patch 89 …“ (Link mit gespeichertem Namen; Platzhalter + Hinweise + Name ändern als Gast; ohne Link kein Beitritt; Host benennt sich um; Bild aus der Lobby → zurück in die Lobby, aus der Kabine nicht, ohne Raum Startseite; Ticker; Schätzung + Kachel). `app()` im Test hat jetzt einen optionalen dritten Parameter `url`. Gegenprobe mit 10.6.0: 6 rot (der „ohne Link“-Test ist absichtlich grün). `npm test` 132/132. Headless Chrome: Lobby-Hinweis und Profil bei 1280 und 390 px angesehen.
+
 ## Karte von `client.js` (vollständige Durchsicht, 19.10.2026)
 
 Maße: 17.303 Zeilen, 932 KB, 635 Funktionen auf oberster Ebene, 289 globale `let`. Eine Datei, kein Modulsystem, alles im gleichen Sichtbarkeitsbereich — jede neue Variable auf oberster Ebene ist damit global.
@@ -764,7 +772,7 @@ Zeilen dürfen mehrere Rollen in `chars` haben: Das sind gemeinsame Zeilen, beid
 
 ```
 npm ci --ignore-scripts --no-audit --no-fund
-npm test                                   # 125 Tests, müssen alle bestehen
+npm test                                   # 132 Tests, müssen alle bestehen
 node tools/sync-scene-index.cjs --check    # Index muss exakt passen, sonst veröffentlicht die Automatik nicht
 node --check client.js
 ```
