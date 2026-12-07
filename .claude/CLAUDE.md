@@ -1,6 +1,6 @@
 # Synchronstudio — eigener Fork
 
-Stand: 05.12.2026 (Version 10.5.1 „Synchronstudio 2.4“, Fork-Patch 87). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
+Stand: 07.12.2026 (Version 10.6.0 „Synchronstudio 2.4“, Fork-Patch 88). Sprache mit dem Besitzer: Deutsch, kurz und direkt. Er ist Hobby-Synchronsprecher, kein Programmierer. Anleitungen immer Schritt für Schritt mit den genauen Knopfnamen (GitHub Desktop, github.com).
 
 ## Was das ist
 
@@ -688,6 +688,13 @@ Patch 1–4 sind dem Entwickler gemeldet, 5–21 noch nicht. Übernimmt er einen
     - **Nachbessern einer Zeile** (`redoMode`): Kontext steht jetzt auch da; die eigenen Zeilen sind dort keine Sprungknöpfe (`springbar = meine && redoMode === null`), der Klick-Handler hat ohnehin nichts getan.
     - **Prüfen:** Test „patch 87 …“ (Kontext beim Nachbessern, nicht klickbar; keine Stufe blendet davor/danach aus; Regel für 701–1179 da). Gegenprobe mit 10.5.0 rot. `npm test` 122/122. Echter Chrome bei 9 Fenstergrößen: überall mindestens 1 davor und 1 danach, 2560×1270 und 1920×1080 unverändert.
 
+88. **ZIP-Sicherungen direkt in einen Ordner, ein Unterordner pro Szene** (07.12.2026, Version 10.6.0). Wortgetreu: „kann ma ndas jetzt irgednwie so machen das jede sicherung da gespeichert wird in einem ordenr der den name nder scene trägt?“ Vorgeschichte: Am 05.12. lagen 20 Sicherungen kreuz und quer in seinen Downloads; Claude hat sie per PowerShell nach `C:\Users\JSchi\Synchro\Sicherungen\<Szene>\` (neueste oben, frühere in `ältere Stände\`, exakt gleiche in `_doppelt\`) einsortiert, Namen „<Datum Uhrzeit> - <Inhalt>.zip“. Die Seite schreibt jetzt genau in dieses Schema.
+    - **Einstellung** (Block „Fork-Patch 88“ am Ende von `client.js`, Präfix `s88`): In der Kabine hängt `zipKnoepfe()` hinter „ZIP laden“ `s88Knoepfe()` an: ohne Ordner „📁 ZIPs in einen Ordner speichern …“ (`s88Waehlen`, `showDirectoryPicker({id:"ss-zip", startIn:"downloads"})`, Repo-Schutz wie beim Sicherungsordner: `.git`/`client.js`/`scenes.json` → abgelehnt), sonst „📦 ZIPs → „<Ordner>“ › Szene“ + „ändern“ + „wieder Downloads“ (`s88Loesen`). Handle in derselben IndexedDB wie Patch 70 (`ss-sicherung`/`h`, Schlüssel `zipordner`), eigener Eintrag, unabhängig vom Take-Sicherungsordner. Nur Chrome/Edge (`ordnerMoeglich()`).
+    - **Speichern:** `zipSichern()` ruft als Erstes `s88Vorbereiten()` — die Freigabe (`requestPermission`) muss direkt nach dem Klick kommen, nicht erst nach dem Packen. Nach dem Packen `s88InOrdnerSpeichern(blob, titel, proRolle, jetzt)`: Unterordner `ordnerName(titel, 60)`, Datei `<zipZeitText> - <zipRollenTeil>.zip` (beide aus `zipSicherungsName` herausgelöst, dessen Ergebnis unverändert), bei gleichem Namen „ (2)“. Klappt das nicht (keine Freigabe, Fehler) → `saveBlob` wie bisher, Downloadname unverändert. Gilt für alle drei ZIP-Knöpfe (Kabine, Warteraum s84, Premiere s85).
+    - **Ältere nach unten:** `s88AeltereWegraeumen()` verschiebt vorher nur Dateien im Szenenordner, die auf `S88_MUSTER` (`JJJJ-MM-TT HH-MM - ….zip`) passen, per `FileSystemHandle.move()` nach `ältere Stände/`; nur wenn der Browser `move` hat, nie überschreiben (gleichnamige → bleibt liegen). Andere Dateien (z. B. alte „Synchro Sicherung - …zip“) bleiben unangetastet. Gemerkt: Chromes privater Testspeicher (OPFS, headless Linux) verwechselt Unterordner mit Umlauten mit dem Elternordner — mit ASCII-Namen gemessen klappt das Verschieben (1 + 1 Datei); im Fehlerfall wird nichts verschoben und nichts überschrieben.
+    - **Statuszeile:** „📦 Sicherung mit N Takes gespeichert in „<Ordner> › <Szene>“ … Datei: … 1 ältere Sicherung(en) liegen jetzt in „ältere Stände“.“
+    - **Prüfen:** drei Tests „patch 88 …“ (Ordner + Verschieben + andere Dateien bleiben + zweiter Speicher in derselben Minute; ohne Freigabe/ohne Ordner/ohne API → Download; Repo-Ordner abgelehnt, Downloadname unverändert). Gegenprobe mit 10.5.1: 3 rot. `npm test` 125/125.
+
 ## Karte von `client.js` (vollständige Durchsicht, 19.10.2026)
 
 Maße: 17.303 Zeilen, 932 KB, 635 Funktionen auf oberster Ebene, 289 globale `let`. Eine Datei, kein Modulsystem, alles im gleichen Sichtbarkeitsbereich — jede neue Variable auf oberster Ebene ist damit global.
@@ -757,7 +764,7 @@ Zeilen dürfen mehrere Rollen in `chars` haben: Das sind gemeinsame Zeilen, beid
 
 ```
 npm ci --ignore-scripts --no-audit --no-fund
-npm test                                   # 122 Tests, müssen alle bestehen
+npm test                                   # 125 Tests, müssen alle bestehen
 node tools/sync-scene-index.cjs --check    # Index muss exakt passen, sonst veröffentlicht die Automatik nicht
 node --check client.js
 ```

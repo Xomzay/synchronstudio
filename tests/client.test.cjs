@@ -2086,3 +2086,100 @@ test('patch 86 outtakes picker: all attempts grouped by line, pick some, save th
   w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
   assert.ok(ov.hidden, 'Escape closes');
 });
+
+// ── Fork-Patch 88: ZIP-Sicherungen direkt in einen Ordner, ein Unterordner pro Szene ──
+function fakeOrdner(name, recht) {
+  const dir = {
+    kind: 'directory', name, kinder: new Map(), recht: recht || 'granted',
+    async *entries() { for (const [n, h] of [...dir.kinder]) yield [n, h]; },
+    async getDirectoryHandle(n, o) {
+      let h = dir.kinder.get(n);
+      if (!h) { if (!o || !o.create) throw new Error('NotFoundError'); h = fakeOrdner(n); dir.kinder.set(n, h); }
+      if (h.kind !== 'directory') throw new Error('TypeMismatchError');
+      return h;
+    },
+    async getFileHandle(n, o) {
+      let h = dir.kinder.get(n);
+      if (!h) { if (!o || !o.create) throw new Error('NotFoundError'); h = fakeDatei(n, dir); dir.kinder.set(n, h); }
+      if (h.kind !== 'file') throw new Error('TypeMismatchError');
+      return h;
+    },
+    async queryPermission() { return dir.recht; },
+    async requestPermission() { return dir.recht; },
+  };
+  return dir;
+}
+function fakeDatei(name, eltern) {
+  const f = { kind: 'file', name, eltern, daten: null,
+    async createWritable() { const teile = []; return { write: async x => { teile.push(x); }, close: async () => { f.daten = teile; }, abort: async () => {} }; },
+    async move(ziel) { f.eltern.kinder.delete(f.name); ziel.kinder.set(f.name, f); f.eltern = ziel; } };
+  return f;
+}
+const S88_SETUP = ZIP_SZENE + `
+  window.gespeichert = null;
+  saveBlob = async (b, n) => { window.gespeichert = { b, n }; return 'download'; };
+  window.ordnerSetzen = (h, recht) => { window.showDirectoryPicker = async () => h; s88.handle = h; s88.recht = recht; s88.geladen = Promise.resolve(); };`;
+
+test('patch 88 a ZIP backup goes straight into <folder>/<scene>/ and the previous one moves to “ältere Stände”', async t => {
+  const w = app(t, S88_SETUP);
+  fakeIdb(w);
+  w.TextDecoder = TextDecoder;
+  const root = fakeOrdner('Sicherungen');
+  const szene = await root.getDirectoryHandle('Zip Szene', { create: true });
+  const alt = await szene.getFileHandle('2026-11-29 18-38 - Tanjiro komplett.zip', { create: true });
+  alt.daten = ['alt'];
+  await szene.getFileHandle('notizen.txt', { create: true });
+  await szene.getFileHandle('Synchro Sicherung - Zip Szene - von Hand.zip', { create: true });
+  w.ordnerSetzen(root, 'granted');
+  w.ev(`for (let i = 0; i < 6; i++) takes[i] = i === 5 ? 'SKIP' : ab(10 + i);`);
+  await w.ev(`zipSichern()`);
+  assert.equal(w.gespeichert, null, 'nothing goes to the downloads');
+  const neu = [...szene.kinder.keys()].find(n => / - alles komplett\.zip$/.test(n));
+  assert.match(neu || '', /^\d{4}-\d{2}-\d{2} \d{2}-\d{2} - alles komplett\.zip$/, 'date first, then what is in it');
+  const daten = szene.kinder.get(neu).daten;
+  assert.ok(daten && daten.length && daten[0].size > 100, 'the ZIP itself was written');
+  assert.ok(szene.kinder.get('ältere Stände').kinder.has('2026-11-29 18-38 - Tanjiro komplett.zip'), 'the previous backup moved to “ältere Stände”');
+  assert.ok(szene.kinder.has('notizen.txt') && szene.kinder.has('Synchro Sicherung - Zip Szene - von Hand.zip'), 'other files are left alone');
+  assert.match(w.statusText(), /Sicherungen › Zip Szene/);
+  assert.match(w.statusText(), /(1 older backup|1 ältere Sicherung)/);
+  await w.ev(`zipSichern()`);
+  assert.ok([...szene.kinder.get('ältere Stände').kinder.keys()].some(n => n === neu), 'the first one moved down');
+  assert.ok(szene.kinder.has(neu), 'the new one got the free name again');
+});
+
+test('patch 88 without permission, without a folder or without folder support the backup is downloaded as before', async t => {
+  const w = app(t, S88_SETUP);
+  fakeIdb(w);
+  w.TextDecoder = TextDecoder;
+  w.ev(`for (let i = 0; i < 6; i++) takes[i] = ab(10 + i);`);
+  const root = fakeOrdner('Sicherungen', 'denied');
+  w.ordnerSetzen(root, 'prompt');
+  await w.ev(`zipSichern()`);
+  assert.match(w.gespeichert && w.gespeichert.n, /^Synchro Sicherung - Zip Szene - /, 'permission refused → download');
+  assert.equal(root.kinder.size, 0, 'nothing written into the folder');
+  assert.match(w.statusText(), /(downloads|Downloads)/);
+  w.gespeichert = null;
+  w.ev(`s88.handle = null; s88.recht = 'none';`);
+  await w.ev(`zipSichern()`);
+  assert.ok(w.gespeichert, 'no folder chosen → download');
+  w.gespeichert = null;
+  delete w.showDirectoryPicker;
+  await w.ev(`zipSichern()`);
+  assert.ok(w.gespeichert, 'browser without folder support → download');
+});
+
+test('patch 88 the repo folder is refused as ZIP folder, any other folder is kept', async t => {
+  const w = app(t, S88_SETUP);
+  fakeIdb(w);
+  const repo = fakeOrdner('synchronstudio');
+  await repo.getFileHandle('client.js', { create: true });
+  w.showDirectoryPicker = async () => repo;
+  await w.ev(`s88Waehlen()`);
+  assert.equal(w.ev(`s88.handle`), null, 'repo folder refused');
+  const gut = fakeOrdner('Sicherungen');
+  w.showDirectoryPicker = async () => gut;
+  await w.ev(`s88Waehlen()`);
+  assert.equal(w.ev(`s88.handle && s88.handle.name`), 'Sicherungen');
+  assert.equal(w.ev(`zipSicherungsName('Part 1 Demon Slayer', new Map([['Akaza', { gesamt: 2, drin: 2 }], ['Tanjiro', { gesamt: 30, drin: 12 }]]), new Date(2026, 10, 29, 18, 30))`),
+    'Synchro Sicherung - Part 1 Demon Slayer - Akaza komplett, Tanjiro 12 von 30 - 2026-11-29 18-30.zip', 'download name unchanged');
+});

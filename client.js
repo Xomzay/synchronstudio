@@ -5,7 +5,7 @@
    Modus B: Realtime (eigene Videos ohne Timings)
    ═══════════════════════════════════════════════════════════════ */
 
-const APP_VERSION = "10.5.1";
+const APP_VERSION = "10.6.0";
 
 // Letzte Fehler & Warnungen für „🐞 Problem melden“ mitschreiben — bleibt nur im Speicher
 // dieses Browsers, verschickt wird nichts automatisch.
@@ -891,6 +891,15 @@ document.body.insertAdjacentHTML("beforeend",
    </div>`);
 
 const PATCH_NOTES = [
+  { v: "10.6.0", items: [
+    "📁 ZIP-Sicherungen landen auf Wunsch direkt in einem Ordner, mit einem Unterordner pro Szene. In der Kabine neben „ZIP laden“ einmal „ZIPs in einen Ordner speichern …“ wählen (Chrome und Edge).",
+    "📦 Der Dateiname fängt mit Datum und Uhrzeit an und sagt, was drin ist. Die bisher neueste Sicherung der Szene rutscht automatisch nach „ältere Stände“, oben liegt immer dein aktueller Stand.",
+    "Ohne gewählten Ordner, ohne Freigabe oder in Firefox wird die ZIP wie bisher heruntergeladen."
+  ], itemsEn: [
+    "📁 ZIP backups can go straight into a folder, one subfolder per scene. In the booth, next to “Load ZIP”, pick “Save ZIPs to a folder …” once (Chrome and Edge).",
+    "📦 The file name starts with date and time and says what is in it. The previous backup of the scene moves to “ältere Stände”, so the top always holds your current state.",
+    "Without a chosen folder, without permission or in Firefox the ZIP is downloaded as before."
+  ] },
   { v: "10.5.1", items: [
     "📜 Kabine: Die Zeile davor und danach steht jetzt auf jedem Bildschirm rechts neben dem Bild. Vorher verschwanden sie bei Laptops und Full HD mit Skalierung, dann stand nur die eigene Zeile im grauen Kasten.",
     "📜 Auch beim Nachbessern einer einzelnen Zeile und in mittelbreiten Fenstern siehst du jetzt, was davor und danach gesagt wird."
@@ -10944,6 +10953,7 @@ function ordnerZeileZeigen() {
   const zipKnoepfe = () => {
     z.appendChild(knopf(tt("📦 Save as ZIP", "📦 Als ZIP sichern"), zipSichern));
     z.appendChild(knopf(tt("📥 Load ZIP", "📥 ZIP laden"), zipLadenWaehlen));
+    try { s88Knoepfe(z, knopf, text); } catch {}   // Fork-Patch 88: Ordner fuer die ZIPs
   };
   try {
   if (!ordnerMoeglich()) {
@@ -11233,6 +11243,9 @@ async function zipSichern(statusZiel) {
   const ziel = (typeof statusZiel === "string" && statusZiel) || "booth-status";
   const raum = takeRaum();
   if (!raum) return;
+  // Fork-Patch 88: Freigabe fuer den ZIP-Ordner JETZT anfragen — der Browser erlaubt die
+  // Nachfrage nur direkt nach dem Klick, nicht erst nach dem Packen.
+  const zipOrdnerZusage = s88Vorbereiten().catch(() => false);
   status(ziel, tt("📦 Packing backup …", "📦 Packe Sicherung …"));
   let hier = {}, mit = {};
   try { hier = await takeSaetzeLesen(raum, true); } catch {}
@@ -11321,17 +11334,26 @@ async function zipSichern(statusZiel) {
   }
   // Fork-Patch 83: Welche Rollen sind drin, und wie vollstaendig? → Dateiname und Meldung
   const proRolle = zipRollenStand(zeilen);
-  const datei = zipSicherungsName(titel, proRolle, new Date());
-  await saveBlob(blob, datei);
+  const jetzt = new Date();
+  let datei = zipSicherungsName(titel, proRolle, jetzt);
+  // Fork-Patch 88: gewaehlter ZIP-Ordner → direkt nach <Ordner>/<Szene>/; sonst wie bisher in die Downloads
+  let imOrdner = null;
+  try { if (await zipOrdnerZusage) imOrdner = await s88InOrdnerSpeichern(blob, titel, proRolle, jetzt); }
+  catch (e) { console.warn("[88] ZIP-Ordner:", e); imOrdner = null; }
+  if (imOrdner) datei = imOrdner.name;
+  else await saveBlob(blob, datei);
   const offen = [];
   for (const [r, p] of proRolle) for (let k = p.drin; k < p.gesamt; k++) offen.push(r);
   const n = rollen.length;
-  status(ziel, tt("📦 Backup with " + n + (n === 1 ? " take" : " takes") + " saved to your downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", " + vonMit + " of them from the other players" : "") + (skips ? ", plus " + skips + " skipped line(s)" : "") + ".",
-                            "📦 Sicherung mit " + n + (n === 1 ? " Take" : " Takes") + " in deinen Downloads" + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", davon " + vonMit + " von den Mitspielern" : "") + (skips ? ", dazu " + skips + " übersprungene Line(s)" : "") + ".")
+  const woEn = imOrdner ? " saved to “" + imOrdner.ordner + " › " + imOrdner.szene + "”" : " saved to your downloads";
+  const woDe = imOrdner ? " gespeichert in „" + imOrdner.ordner + " › " + imOrdner.szene + "“" : " in deinen Downloads";
+  status(ziel, tt("📦 Backup with " + n + (n === 1 ? " take" : " takes") + woEn + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", " + vonMit + " of them from the other players" : "") + (skips ? ", plus " + skips + " skipped line(s)" : "") + ".",
+                            "📦 Sicherung mit " + n + (n === 1 ? " Take" : " Takes") + woDe + (n ? " (" + zipZaehlen(rollen) + ")" : "") + (vonMit ? ", davon " + vonMit + " von den Mitspielern" : "") + (skips ? ", dazu " + skips + " übersprungene Line(s)" : "") + ".")
     + (offen.length ? tt(" Not recorded yet: " + zipZaehlen(offen) + ".", " Noch ohne Take: " + zipZaehlen(offen) + ".") : tt(" All lines of the scene are in it.", " Alle Lines der Szene sind drin."))
     + tt(" File: " + datei, " Datei: " + datei)
+    + (imOrdner && imOrdner.verschoben ? tt(" " + imOrdner.verschoben + " older backup(s) moved to “ältere Stände”.", " " + imOrdner.verschoben + " ältere Sicherung(en) liegen jetzt in „ältere Stände“.") : "")
     + (unlesbar ? tt(" ⚠ " + unlesbar + " unreadable take(s) left out.", " ⚠ " + unlesbar + " unlesbare(r) Take(s) nicht drin.") : ""));
-  try { console.info("[ZIP sichern]", { datei, takes: n, vonMitspielern: vonMit, skips, offen: zipZaehlen(offen) }); } catch {}
+  try { console.info("[ZIP sichern]", { datei, ordner: imOrdner ? imOrdner.ordner + "/" + imOrdner.szene : "Downloads", takes: n, vonMitspielern: vonMit, skips, offen: zipZaehlen(offen) }); } catch {}
 }
 /** Fork-Patch 83: Je Rolle der Szene: wie viele Zeilen hat sie, wie viele liegen in der
  *  Sicherung (Take oder „Überspringen")? Reihenfolge wie in der Szene. Zeilen ohne Rolle
@@ -11352,13 +11374,20 @@ function zipRollenStand(zeilen) {
 /** Fork-Patch 83: „Synchro Sicherung - Part 1 Demon Slayer - Akaza komplett, Tanjiro 12 von 30 - 2026-11-29 18-30.zip".
  *  Alles komplett → „alles komplett". Mehr als vier Rollen drin → „+N weitere". */
 function zipSicherungsName(titel, proRolle, jetzt) {
+  const rollenTeil = zipRollenTeil(proRolle);
+  return ordnerName("Synchro Sicherung - " + ordnerName(titel, 60) + (rollenTeil ? " - " + rollenTeil : "") + " - " + zipZeitText(jetzt), 200) + ".zip";
+}
+/** Fork-Patch 88: „Akaza komplett, Tanjiro 12 von 30" bzw. „alles komplett" (aus zipSicherungsName herausgeloest). */
+function zipRollenTeil(proRolle) {
   const drin = [...proRolle].filter(([, p]) => p.drin > 0);
   const komplett = proRolle.size > 0 && [...proRolle.values()].every(p => p.drin >= p.gesamt);
   const teile = drin.map(([r, p]) => ordnerName(r, 24) + (p.drin >= p.gesamt ? " komplett" : " " + p.drin + " von " + p.gesamt));
-  const rollenTeil = komplett ? "alles komplett" : teile.slice(0, 4).join(", ") + (teile.length > 4 ? " +" + (teile.length - 4) + " weitere" : "");
+  return komplett ? "alles komplett" : teile.slice(0, 4).join(", ") + (teile.length > 4 ? " +" + (teile.length - 4) + " weitere" : "");
+}
+/** Fork-Patch 88: „2026-11-29 18-30" (Ortszeit). */
+function zipZeitText(jetzt) {
   const zwei = x => String(x).padStart(2, "0");
-  const wann = jetzt.getFullYear() + "-" + zwei(jetzt.getMonth() + 1) + "-" + zwei(jetzt.getDate()) + " " + zwei(jetzt.getHours()) + "-" + zwei(jetzt.getMinutes());
-  return ordnerName("Synchro Sicherung - " + ordnerName(titel, 60) + (rollenTeil ? " - " + rollenTeil : "") + " - " + wann, 200) + ".zip";
+  return jetzt.getFullYear() + "-" + zwei(jetzt.getMonth() + 1) + "-" + zwei(jetzt.getDate()) + " " + zwei(jetzt.getHours()) + "-" + zwei(jetzt.getMinutes());
 }
 /** Fork-Patch 82: Datei aus der ZIP holen — auch wenn die ZIP entpackt und mit einem
  *  anderen Programm neu gepackt wurde (andere Gross-/Kleinschreibung, Unicode-Form). */
@@ -24005,3 +24034,117 @@ async function s86Zip(sel) {
     s86Melden(tt("⚠ ZIP failed — try fewer outtakes.", "⚠ ZIP ging nicht — weniger Outtakes auswählen."), true);
   }
 }
+
+// ═══════════════════════════════════════════════════════════════════
+// Fork-Patch 88: ZIP-Sicherungen direkt in einen Ordner, ein Unterordner pro Szene (07.12.2026, 10.6.0)
+// Wunsch: „das jede sicherung da gespeichert wird in einem ordner der den namen der scene trägt".
+// Vorher landete jede „📦 Als ZIP sichern"-Datei in den Downloads, kreuz und quer zwischen allem
+// anderen. Jetzt waehlt man einmal einen Ordner (Chrome/Edge, File System Access API), und jede
+// Sicherung geht nach  <Ordner>/<Szene>/2026-12-05 17-22 - Akaza komplett, Tanjiro 12 von 30.zip.
+// Die bisher neueste Sicherung der Szene rutscht nach  <Szene>/ältere Stände/  — so liegt oben
+// immer genau der aktuelle Stand. Ohne Ordner, ohne Freigabe oder in Firefox: Download wie bisher.
+// Gilt fuer alle drei ZIP-Knoepfe (Kabine, Warteraum, Premiere), weil alle zipSichern() rufen.
+// ═══════════════════════════════════════════════════════════════════
+const s88 = { handle: null, recht: "none", geladen: null };
+const S88_KEY = "zipordner";
+const S88_ALT = "ältere Stände";
+const S88_MUSTER = /^\d{4}-\d{2}-\d{2} \d{2}-\d{2} - .+\.zip$/i;   // nur eigene Sicherungen werden verschoben
+
+function s88Laden() {
+  if (s88.geladen) return s88.geladen;
+  s88.geladen = (async () => {
+    if (!ordnerMoeglich()) return;
+    const h = await ordnerDbTx("readonly", st => st.get(S88_KEY));
+    if (!h || typeof h.queryPermission !== "function") return;
+    s88.handle = h;
+    try { s88.recht = await h.queryPermission({ mode: "readwrite" }); } catch { s88.recht = "prompt"; }
+    try { ordnerZeileZeigen(); } catch {}
+  })().catch(() => {});
+  return s88.geladen;
+}
+/** Beim Klick auf „Als ZIP sichern": Ordner laden und, falls noetig, die Freigabe anfragen. */
+async function s88Vorbereiten() {
+  await s88Laden();
+  if (!s88.handle) return false;
+  if (s88.recht !== "granted") {
+    try { s88.recht = await s88.handle.requestPermission({ mode: "readwrite" }); } catch { s88.recht = "prompt"; }
+  }
+  return s88.recht === "granted";
+}
+async function s88Gibt(dir, name) {
+  try { await dir.getFileHandle(name); return true; } catch { return false; }
+}
+/** Bisherige Sicherungen der Szene nach „ältere Stände" — nur wenn der Browser Dateien verschieben kann. */
+async function s88AeltereWegraeumen(szene) {
+  const alt = [];
+  try {
+    for await (const [name, h] of szene.entries()) {
+      if (h && h.kind === "file" && S88_MUSTER.test(name) && typeof h.move === "function") alt.push(h);
+    }
+  } catch { return 0; }
+  if (!alt.length) return 0;
+  let n = 0;
+  try {
+    const ziel = await szene.getDirectoryHandle(S88_ALT, { create: true });
+    for (const h of alt) {
+      if (await s88Gibt(ziel, h.name)) continue;   // gleichnamige liegt schon dort — nichts ueberschreiben
+      await h.move(ziel);
+      n++;
+    }
+  } catch (e) { console.warn("[88] ältere Sicherungen verschieben:", e); }
+  return n;
+}
+/** Schreibt die ZIP nach <Ordner>/<Szene>/<Zeit> - <Rollen>.zip. → { ordner, szene, name, verschoben } */
+async function s88InOrdnerSpeichern(blob, titel, proRolle, jetzt) {
+  if (!s88.handle || s88.recht !== "granted") return null;
+  const szene = await s88.handle.getDirectoryHandle(ordnerName(titel, 60) || "Szene", { create: true });
+  const teil = zipRollenTeil(proRolle);
+  const basis = ordnerName(zipZeitText(jetzt) + (teil ? " - " + teil : ""), 180);
+  const verschoben = await s88AeltereWegraeumen(szene);
+  let name = basis + ".zip";
+  for (let n = 2; n < 60 && await s88Gibt(szene, name); n++) name = basis + " (" + n + ").zip";
+  await ordnerDateiSchreiben(szene, name, blob);
+  return { ordner: s88.handle.name, szene: szene.name, name, verschoben };
+}
+async function s88Waehlen() {
+  if (!ordnerMoeglich()) return;
+  let h;
+  try { h = await window.showDirectoryPicker({ id: "ss-zip", mode: "readwrite", startIn: "downloads" }); }
+  catch { return; }                                   // abgebrochen
+  // Schutz wie beim Sicherungsordner: nicht ins Repo — das ist oeffentlich
+  try {
+    let n = 0;
+    for await (const [name] of h.entries()) {
+      if (name === ".git" || name === "client.js" || name === "scenes.json") {
+        status("booth-status", tt("⚠ That looks like your website/repo folder — backups there would end up public on GitHub. Please choose another folder.",
+                                  "⚠ Das sieht nach deinem Website-/Repo-Ordner aus — Sicherungen dort wären öffentlich auf GitHub. Bitte einen anderen Ordner wählen."), true);
+        return;
+      }
+      if (++n > 400) break;
+    }
+  } catch {}
+  s88.handle = h; s88.recht = "granted"; s88.geladen = Promise.resolve();
+  await ordnerDbTx("readwrite", st => st.put(h, S88_KEY));
+  status("booth-status", tt("📦 ZIP backups now go to “" + h.name + "”, one folder per scene.",
+                            "📦 ZIP-Sicherungen landen jetzt in „" + h.name + "“, ein Ordner pro Szene."));
+  try { ordnerZeileZeigen(); } catch {}
+}
+async function s88Loesen() {
+  s88.handle = null; s88.recht = "none"; s88.geladen = Promise.resolve();
+  await ordnerDbTx("readwrite", st => st.delete(S88_KEY));
+  status("booth-status", tt("📦 ZIP backups go to your downloads again.", "📦 ZIP-Sicherungen landen wieder in den Downloads."));
+  try { ordnerZeileZeigen(); } catch {}
+}
+/** In der Kabine hinter „Als ZIP sichern" / „ZIP laden". */
+function s88Knoepfe(z, knopf, text) {
+  if (!ordnerMoeglich()) return;
+  if (!s88.handle) {
+    z.appendChild(knopf(tt("📁 Save ZIPs to a folder …", "📁 ZIPs in einen Ordner speichern …"), s88Waehlen));
+    return;
+  }
+  z.appendChild(text(tt("📦 ZIPs → “" + s88.handle.name + "” › scene", "📦 ZIPs → „" + s88.handle.name + "“ › Szene")
+    + (s88.recht === "granted" ? " ✓" : tt(" (asks once when saving)", " (fragt beim Sichern einmal nach)"))));
+  z.appendChild(knopf(tt("change", "ändern"), s88Waehlen));
+  z.appendChild(knopf(tt("back to downloads", "wieder Downloads"), s88Loesen));
+}
+try { s88Laden(); } catch {}
